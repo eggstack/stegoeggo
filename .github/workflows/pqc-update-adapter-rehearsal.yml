@@ -58,8 +58,20 @@ jobs:
           p.write_text(s)
           p = Path("stegoeggo-cli/src/update.rs")
           s = p.read_text()
+          old = "E::Io(detail) => UpdateError::Transport(detail),"
+          new = "io @ E::Io { .. } => UpdateError::Transport(io.to_string()),"
+          assert s.count(old) == 1
+          s = s.replace(old, new)
           old = "mod tests {"
           new = """mod tests {
+              #[test]
+              fn pqc_rehearsal_typed_io_mapping() {
+                  let err = eggup_acquisition::AcquisitionError::__adapter_io("read artifact", std::io::Error::other("disk read failed"));
+                  let mapped = map_eggup_error(err, "https://example.invalid/release", 1024);
+                  let UpdateError::Transport(detail) = mapped else { panic!("expected transport error") };
+                  assert!(detail.contains("read artifact"));
+                  assert!(detail.contains("disk read failed"));
+              }
               #[test]
               fn pqc_rehearsal_production_registry_fetch() {
                   let url = std::env::var("STEGO_FIXTURE_URL").unwrap();
