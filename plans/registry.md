@@ -29,11 +29,11 @@ predecessor history, indexed by the roadmaps below.
 | container-correctness | closed | `plans/subsystems/container-correctness-roadmap.md` | all milestones closed | none |
 | stego-carrier | closed | `plans/subsystems/stego-carrier-roadmap.md` | all milestones closed | none |
 | verification-conformance | closed | `plans/subsystems/verification-conformance-roadmap.md` | all milestones closed | none |
-| api-cli-contract | closing | `plans/subsystems/api-cli-contract-roadmap.md` | original M1–M6 closed; M007–M011 closing | implementation and local checks complete; candidate-specific CI is being gathered |
+| api-cli-contract | closed | `plans/subsystems/api-cli-contract-roadmap.md` | original M1–M6 and M007–M011 closed | candidate SHA `57c39be`; required Check, binding, release-drift, and Assurance workflows passed |
 | release-distribution | active | `plans/subsystems/release-distribution-roadmap.md` | M004 0.4.3 release ready; M001 blocked pending public B; M002 conditionally closed; M003 closed | M004 is the ordinary stable B handoff intended to supply both M001 and M002 live evidence |
 | language-bindings | active | `plans/subsystems/language-bindings-roadmap.md` | M001–M010 complete; M011 closed | All five Python wheel builds and smokes plus sdist build/install smoke passed in artifact run 44565805002; PR #4 remains open/unmerged to land macos-15 runner correction; independent of root-workspace M006 |
 | stego-library-evolution | active | `plans/subsystems/stego-library-evolution-roadmap.md` | M001–M005 and M008 closed; M006 blocked; M007 proposed | M006 waits only for ADR-0007 acceptance |
-| maintenance-quality | closing | `plans/subsystems/maintenance-quality-roadmap.md` | M001, M003–M006 closed; M007 closing; M002 proposed optional polish | M007 extends non-blocking assurance only; M002 and required-gate promotion remain separate maintainer decisions |
+| maintenance-quality | active | `plans/subsystems/maintenance-quality-roadmap.md` | M001, M003–M007 closed; M002 proposed optional polish | M007 Assurance passed on `57c39be`; M002 and required-gate promotion remain separate maintainer decisions |
 
 ## Implementation plans and conditional closures
 
@@ -41,17 +41,17 @@ predecessor history, indexed by the roadmaps below.
 |---|---|---|---|---|
 | release-distribution | M002 Eggpack producer adoption and second-consumer qualification | conditionally closed | `plans/implementation/release-distribution/002-eggpack-producer-adoption-and-second-consumer-qualification.md` | cutover landed at `3b96fae` (Eggpack pin `56ed7e7`); live B > 0.4.2 evidence remains outstanding, shared with M001 |
 | release-distribution | M004 0.4.3 release and planning reconciliation | ready | `plans/implementation/release-distribution/004-0.4.3-release-and-planning-reconciliation.md` | ordinary stable release; produces first live Eggpack B and public 0.4.2→0.4.3 updater evidence |
-| api-cli-contract | M007 batch input preservation | closing | `plans/implementation/api-cli-contract/007-batch-input-preservation.md` | review finding 1; high priority; local reproduction and preservation tests pass; candidate CI pending |
-| api-cli-contract | M008 bounded CLI file reads | closing | `plans/implementation/api-cli-contract/008-bounded-cli-file-reads.md` | review finding 2; high priority; bounded-reader and oversize tests pass; candidate CI pending |
-| api-cli-contract | M009 CLI JSON contract | closing | `plans/implementation/api-cli-contract/009-cli-json-contract.md` | review findings 3–4; medium priority; stream hygiene and additive inspection facts pass locally; candidate CI pending |
-| api-cli-contract | M010 bounded async consumer integration | closing | `plans/implementation/api-cli-contract/010-bounded-async-integration.md` | review finding 6; consumer-owned bound and cancellation tests pass; candidate CI pending |
-| maintenance-quality | M007 configuration assurance | closing | `plans/implementation/maintenance-quality/007-configuration-assurance.md` | review finding 5; local matrix passes; candidate-ref assurance workflow pending |
+| api-cli-contract | M007 batch input preservation | closed | `plans/implementation/api-cli-contract/007-batch-input-preservation.md` | review finding 1; local reproduction and preservation tests pass; candidate Check/binding/Assurance passed on `57c39be` |
+| api-cli-contract | M008 bounded CLI file reads | closed | `plans/implementation/api-cli-contract/008-bounded-cli-file-reads.md` | review finding 2; bounded-reader and oversize tests pass; candidate Check/binding/Assurance passed on `57c39be` |
+| api-cli-contract | M009 CLI JSON contract | closed | `plans/implementation/api-cli-contract/009-cli-json-contract.md` | review findings 3–4; stream hygiene and additive inspection facts pass locally; candidate Check/binding/Assurance passed on `57c39be` |
+| api-cli-contract | M010 bounded async consumer integration | closed | `plans/implementation/api-cli-contract/010-bounded-async-integration.md` | review finding 6; consumer-owned bound and cancellation tests pass; candidate Check/binding/Assurance passed on `57c39be` |
+| maintenance-quality | M007 configuration assurance | closed | `plans/implementation/maintenance-quality/007-configuration-assurance.md` | review finding 5; local matrix and candidate Assurance run `52260192960` passed on `57c39be` |
 
 ## Orchestration follow-up
 
 | Subsystem | Milestone | Status | Plan | Dependencies |
 |---|---|---|---|---|
-| api-cli-contract | M011 canonical processing orchestration | closing | `plans/implementation/api-cli-contract/011-canonical-processing-orchestration.md` | review finding 7; lower priority; projection equivalence passes; inline executor benchmark is 6.5% faster than baseline; candidate CI pending |
+| api-cli-contract | M011 canonical processing orchestration | closed | `plans/implementation/api-cli-contract/011-canonical-processing-orchestration.md` | review finding 7; projection equivalence passes; inline executor benchmark is 6.5% faster than baseline; candidate Check/binding/Assurance passed on `57c39be` |
 
 ## Repository-review follow-up coverage
 
@@ -69,9 +69,9 @@ All seven review findings are accounted for:
 | 6. Async wrappers do not impose aggregate admission limits | API/CLI M010 | existing consumer-owned boundary preserved; tested admission/cancellation recipe |
 | 7. Overlapping processing entry points repeat setup | API/CLI M011 | private orchestration implementation; closure depends on corrective evidence; byte/pixel split retained |
 
-Recommended implementation order: API/CLI M007 → M008 → M009; M010 and
-Maintenance Quality M007 have no hard dependencies but should avoid shared-file
-edit overlap. M011 implementation is in progress; its closure remains gated on its correctness dependencies.
+Implementation followed the planned order: API/CLI M007 → M008 → M009; M010
+and Maintenance Quality M007 had no hard dependencies. All six plans are closed
+with candidate-specific CI evidence.
 Existing maintenance M002 drift linting and all prior closure records retain their
 independent disposition. No publication or required-CI expansion is authorized.
 
@@ -95,6 +95,8 @@ No active closure work.
 - Language Bindings M010: `plans/closure/language-bindings/010-status.md`.
 - Language Bindings M011: `plans/closure/language-bindings/011-status.md`; five-target Python wheel and smoke qualification passed in run 44565805002.
 - Release Distribution M003: `plans/closure/release-distribution/003-status.md`.
+- API/CLI Contract M007–M011: `plans/closure/api-cli-contract/007-status.md`–`011-status.md`; candidate Check, bindings, release drift, and Assurance passed at `57c39be`.
+- Maintenance Quality M007: `plans/closure/maintenance-quality/007-status.md`; candidate Assurance matrix passed at `57c39be`.
 
 Older closure evidence remains in `plans/closure/`, subsystem roadmaps, and flat predecessor status records.
 
@@ -104,7 +106,7 @@ Older closure evidence remains in `plans/closure/`, subsystem roadmaps, and flat
   `a0c349707aacbad291e523f6b565a65b068df8e6`. The final
   `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
   ./scripts/check.sh` passed after the projection executor inlining correction.
-  Candidate-specific remote workflow evidence is being gathered.
+  Candidate-specific required Check, binding, release-drift, and Assurance workflows passed on `57c39bec84107696bb517eda52d8d754abe3695e` (PR #5, still draft).
 - Combined CLI output-contract and bounded-input integration suites passed (16
   and 3 tests respectively). Async example: 3 tests; async integration: 6 tests;
   executable example passed on a WebP fixture.

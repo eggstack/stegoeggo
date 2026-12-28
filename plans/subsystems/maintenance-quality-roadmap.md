@@ -97,13 +97,15 @@ required GitHub Check passed on PR #3 at candidate SHA
 `plans/closure/maintenance-quality/006-status.md`. Excluded binding lockfiles and
 the PyO3 migration remain separately tracked by language-bindings M011.
 
-M007 is implemented following source review at
+M007 is implemented and closed following source review at
 `a0c349707aacbad291e523f6b565a65b068df8e6`. It adds isolated production-feature
 behavioral evidence and CLI default/minimal coverage to existing non-blocking
-assurance. Existing binding push/PR workflows already supply independent signals;
-M007 documents them without making them required. The local matrix passed after
-correcting pre-existing feature-dependent tests and doctests; a candidate-ref
-GitHub assurance run is being gathered.
+assurance. Existing binding push/PR workflows supply independent signals; M007
+documents them without making them required. The local matrix and candidate-ref
+Assurance run `52260192960` passed on SHA `57c39bec84107696bb517eda52d8d754abe3695e`.
+The first Linux ARM attempt encountered a transient updater-test process-launch
+race; targeted rerun job `161618420831` passed. Required-gate promotion remains a
+separate maintainer decision.
 
 ## 5. Target architecture
 
@@ -187,9 +189,10 @@ for whole jobs; composite actions for repeated steps.
 ## 11. Completion definition
 
 M001 closed with equivalent matrices/smokes and immutable action references. M002 is
-optional future polish and does not gate M006. The roadmap remains active for the
-optional M002 decision and conditional M007 assurance evidence; M006 is closed after its candidate-specific required Check
-passed on SHA `7f5f6a1`.
+optional future polish and does not gate M006. The roadmap remains active only
+for the optional M002 decision. M007 closed after its candidate-specific
+Assurance matrix passed on SHA `57c39be`; M006 remains closed after its
+candidate-specific required Check passed on SHA `7f5f6a1`.
 
 ## 12. Milestone status table
 
@@ -201,4 +204,4 @@ passed on SHA `7f5f6a1`.
 | M004 CLI relative-path fix + README verification | closed | `plans/archive/implementation/maintenance-quality/004-cli-relative-path-and-readme-verification.md` | `plans/closure/maintenance-quality/004-status.md` | none |
 | M005 release-contract test isolation + README re-verification | closed | `plans/archive/implementation/maintenance-quality/005-release-contract-test-isolation-and-readme-reverification.md` | `plans/closure/maintenance-quality/005-status.md` | none |
 | M006 root workspace dependency security refresh | closed | `plans/archive/implementation/maintenance-quality/006-root-workspace-dependency-security-refresh.md` | `plans/closure/maintenance-quality/006-status.md` | required `.github/workflows/ci.yml` Check passed on candidate SHA `7f5f6a1`; excludes binding lockfiles (language-bindings M011) |
-| M007 configuration assurance | closing | `plans/implementation/maintenance-quality/007-configuration-assurance.md` | `plans/closure/maintenance-quality/007-status.md` | candidate-ref Assurance run pending; required-gate changes deferred to maintainer decision |
+| M007 configuration assurance | closed | `plans/implementation/maintenance-quality/007-configuration-assurance.md` | `plans/closure/maintenance-quality/007-status.md` | Assurance run `52260192960` passed on `57c39be`; required-gate changes remain a separate maintainer decision |

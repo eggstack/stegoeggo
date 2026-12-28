@@ -1,6 +1,6 @@
 # API and CLI Contract Roadmap
 
-Status: active
+Status: closed
 
 Long-term references:
 
@@ -62,10 +62,12 @@ Source review at `a0c349707aacbad291e523f6b565a65b068df8e6` identified new
 corrective work: cross-input batch collisions, full CLI reads before library byte
 limits, JSON stdout contamination, and omitted inspection policy facts. It also
 identified consumer-admission guidance and private orchestration maintenance.
-M007–M011 are implemented in the candidate. The final required local check,
-feature matrix, binding suites and corrected M011 benchmark passed. Candidate-
-specific GitHub workflow results are being gathered. Existing closed milestones
-are not reopened.
+M007–M011 are implemented and closed on candidate
+`57c39bec84107696bb517eda52d8d754abe3695e`. The final required local check,
+feature matrix, binding suites, and corrected M011 benchmark passed. Candidate
+Check, C, Node 22/24/26, Python, release-drift, and Assurance workflows passed.
+The first Linux ARM Assurance attempt hit a transient `Text file busy` process
+launch; its targeted rerun passed. PR #5 remains draft and unmerged.
 
 ## 5. Target architecture
 
@@ -87,9 +89,9 @@ New follow-ups:
   editing shared CLI files to avoid overlapping changes.
 - M010 consumer-owned async integration is implemented; it adds no
   production executor or global scheduler.
-- M007 + M008 + M009 accepted closure → M011 acceptance (hard). The user requested
-  all milestones, so M011 implementation is in progress after the initial combined
-  check; its closure still requires accepted prerequisite evidence.
+- M007, M008 and M009 are closed; their required correctness evidence is
+  satisfied. M011 implementation and candidate-specific closure evidence are also
+  complete.
 - Maintenance-quality M007 configuration assurance is an independent evidence
   workstream; required-gate changes remain a separate maintainer decision.
 
@@ -119,7 +121,7 @@ New follow-ups:
   compiling, tested consumer recipe for admission before buffering and correct
   worker-owned permit lifetime under cancellation.
 - **M011 — Canonical processing orchestration.** Class: infrastructure; implementation
-  and local equivalence/performance evidence complete, candidate CI pending.
+  and local equivalence/performance plus candidate CI evidence complete.
   Share private preparation/execution after M007–M009 correctness closure without
   changing stable projections, error precedence, or cheap-path work.
 
@@ -156,7 +158,7 @@ promotion would require separately reviewed scope/decisions.
 
 Original M1–M6 completion remains accepted. Each new milestone closes only with its
 named accepted closure record, observable acceptance criteria, and exact verification
-evidence. The roadmap remains active for conditional M007–M011 evidence; infrastructure M011
+evidence. The roadmap is closed for the current milestones; infrastructure M011
 cannot substitute for the corrective capability/invariant evidence.
 
 ## 12. Milestone status table
@@ -169,8 +171,8 @@ cannot substitute for the corrective capability/invariant evidence.
 | M4 pre-v1 convergence | closed | flat `081`/`082`/`083`/`084` | `081-status.md`–`084-status.md` (as present) | — |
 | M5 dep consolidation | closed | flat `086`–`089` | `086-status.md`–`089-status.md` (as present) | — |
 | M6 command surface | closed | flat `098` | `098-status.md` | — |
-| M007 batch input preservation | closing | `plans/implementation/api-cli-contract/007-batch-input-preservation.md` | `plans/closure/api-cli-contract/007-status.md` | candidate-specific CI pending |
-| M008 bounded CLI reads | closing | `plans/implementation/api-cli-contract/008-bounded-cli-file-reads.md` | `plans/closure/api-cli-contract/008-status.md` | candidate-specific CI pending; coordinate shared CLI files with M007 |
-| M009 JSON contract | closing | `plans/implementation/api-cli-contract/009-cli-json-contract.md` | `plans/closure/api-cli-contract/009-status.md` | candidate-specific CI pending; shared CLI files tested together |
-| M010 bounded async consumer integration | closing | `plans/implementation/api-cli-contract/010-bounded-async-integration.md` | `plans/closure/api-cli-contract/010-status.md` | candidate-specific CI pending; consumer-owned controls only |
-| M011 processing orchestration | closing | `plans/implementation/api-cli-contract/011-canonical-processing-orchestration.md` | `plans/closure/api-cli-contract/011-status.md` | local benchmark corrected and passed; candidate-specific CI pending |
+| M007 batch input preservation | closed | `plans/implementation/api-cli-contract/007-batch-input-preservation.md` | `plans/closure/api-cli-contract/007-status.md` | CI and Assurance passed on candidate `57c39be` |
+| M008 bounded CLI reads | closed | `plans/implementation/api-cli-contract/008-bounded-cli-file-reads.md` | `plans/closure/api-cli-contract/008-status.md` | CI and Assurance passed on candidate `57c39be` |
+| M009 JSON contract | closed | `plans/implementation/api-cli-contract/009-cli-json-contract.md` | `plans/closure/api-cli-contract/009-status.md` | CI and Assurance passed on candidate `57c39be` |
+| M010 bounded async consumer integration | closed | `plans/implementation/api-cli-contract/010-bounded-async-integration.md` | `plans/closure/api-cli-contract/010-status.md` | CI and Assurance passed on candidate `57c39be` |
+| M011 processing orchestration | closed | `plans/implementation/api-cli-contract/011-canonical-processing-orchestration.md` | `plans/closure/api-cli-contract/011-status.md` | CI and Assurance passed on candidate `57c39be` |

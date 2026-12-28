@@ -1,72 +1,81 @@
 # Maintenance Quality Milestone 007 — Closure Status
 
-Status: conditionally closed
+Status: closed
 Source implementation plan: `plans/implementation/maintenance-quality/007-configuration-assurance.md`
 Source subsystem roadmap: `plans/subsystems/maintenance-quality-roadmap.md`
 Repository baseline reviewed: `a0c349707aacbad291e523f6b565a65b068df8e6`
-Implementation commits: uncommitted integrated working tree; isolated contributions were reviewed and applied locally.
+Implementation commit: `be7c1018be720de0fa825137fda96019de3cf8a2`; Assurance runner correction: `57c39bec84107696bb517eda52d8d754abe3695e` (PR #5, draft; unmerged).
 
 ## 1. Executive finding
 
-Configuration assurance is implemented in the working tree. Closure remains conditional on the
-explicit evidence listed in section 10.
+Configuration assurance is implemented. Its local matrix and candidate-ref GitHub Assurance workflow passed; the required CI gate remains unchanged.
 
 ## 2. Requirement-to-evidence matrix
 
-The existing non-blocking scheduled/manual assurance workflow now runs isolated production-feature and CLI configuration rows.
-
-The required integrated workspace check passed; matrix execution and individual results are tracked in plans/registry.md.
+The existing scheduled/manual, non-blocking workflow now tests isolated library
+features, CLI default/minimal, MSRV, and macOS aarch64, Windows x86_64, and Linux
+aarch64. Required `ci.yml` remains unchanged.
 
 ## 3. Production implementation evidence
 
-Inspect the working-tree diff against the baseline and the source plan for exact
-scope. The implementation retains the canonical request and byte-path contracts.
+`.github/workflows/assurance.yml` adds a nine-row isolated library feature matrix
+(minimal, async, parallel, signatures, detached-manifest, iscc, conformance, webp,
+async+parallel), a two-row CLI matrix, MSRV compile/tests and three platform jobs.
 
 ## 4. Verification executed
 
 `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-./scripts/check.sh` passed on the integrated tree after the feature-specific test
-and documentation corrections. The required integrated workspace check passed; matrix execution and individual results are tracked in plans/registry.md. Environment-local logs are under
-`/workspace`; these are not durable repository artifacts.
+./scripts/check.sh` passed. All nine isolated library rows, both CLI rows, and the
+MSRV compile/test equivalents passed locally; the async suite and corrected
+feature-gated doctests were run separately. Candidate PR checks on SHA
+`57c39bec84107696bb517eda52d8d754abe3695e` all passed: required Check
+`52260193882`; C binding `52260193989`; Node binding `52260193874` including
+Node 22/24/26 smoke; Python binding `52260193843`; and Eggpack drift + contract
+`52260193789`. Assurance run `52260192960` passed its full matrix after the
+targeted Linux ARM rerun (job `161618420831`, attempt 2).
+
+The Assurance matrix passed MSRV 1.89, library features minimal, async, parallel,
+signatures, detached-manifest, iscc, conformance, webp and async+parallel; CLI
+default/minimal; and Linux aarch64, macOS aarch64 (`macos-15`), and Windows x86_64.
 
 ## 5. Invariant review
 
-The implementation preserves the public request API, byte/pixel distinction,
-exit-code classes and existing JSON v1 fields. Feature assurance remains
-non-blocking and publication remains manual.
+Assurance adds evidence only. The required check in `ci.yml` is not widened, and
+workflow publication behavior is unchanged.
 
 ## 6. Failure and recovery review
 
-Per-file errors and the existing batch partial-success behavior remain explicit;
-preflight collisions reject the batch before output. Async admission stays owned
-by the worker after caller cancellation. Refer to the source plan for boundaries.
+Each matrix row runs separately with `fail-fast: false`; platform or feature
+failures remain visible as individual jobs and do not silently suppress other rows.
 
 ## 7. Migration and compatibility review
 
-No legacy API was removed. Additive JSON fields preserve existing field names and
-meanings. The crop tests now reflect feature-gated seed discovery; production
-seed search was not expanded.
+No release, support claim, branch protection or required-gate policy changes were
+made. The new workflow is manual/weekly evidence and cannot gate merges.
 
 ## 8. Security review
 
-Bounded file ingestion limits bytes consumed; it does not bound decoded memory.
-Preflight is not a guarantee against hostile concurrent path mutation. No marker
-or authentication algorithm was changed.
+This change neither expands supported features nor claims full platform release
+qualification. The matrix provides compile/test evidence for the named rows only.
 
 ## 9. Documentation and operations
 
-Relevant CLI, Rust API, format, architecture and CI guidance was updated. No
-remote publication, branch-protection change, or GitHub workflow dispatch occurred.
+CI topology and toolchain guidance were updated. PR #5 is draft; no merge, release,
+publication or required-gate change was made.
 
 ## 10. Unresolved findings
 
-All planned local feature rows passed after the baseline configuration corrections; the async row’s non-doctest suite and corrected doctests passed in separate runs. The candidate-ref GitHub assurance workflow run has not been performed.
+No unresolved findings remain within this milestone. The first Linux ARM Assurance
+attempt hit `Text file busy` while an updater test launched its temporary candidate
+binary; targeted rerun job `161618420831` passed with no source change. Required-gate
+promotion remains a separate maintainer decision.
 
 ## 11. Roadmap disposition
 
-Keep this milestone conditionally closed until the named evidence is accepted;
-this record must not imply downstream platform qualification.
+M007 is closed with non-blocking candidate-ref assurance evidence. The required
+`ci.yml` gate, release policy, support claims, and publication behavior are unchanged.
 
 ## 12. Registry updates
 
-`plans/registry.md` records the current implementation evidence and pending work.
+`plans/registry.md` and the Maintenance Quality roadmap now record M007 as closed.
+PR #5 remains draft and unmerged; no release or publication occurred.

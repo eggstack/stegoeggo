@@ -1,6 +1,6 @@
 # Maintenance Quality Milestone 007 — Configuration Assurance Coverage
 
-Status: implemented (candidate CI evidence in progress; see closure record)
+Status: closed; implementation and candidate CI verified (see closure record)
 Repository baseline: `a0c349707aacbad291e523f6b565a65b068df8e6`
 Source roadmap: `plans/subsystems/maintenance-quality-roadmap.md#7-milestones`
 Long-term requirements: `plans/000-long-term-specification.md#5-release-invariants`; `plans/003-planning-process.md#10-verification-bar`

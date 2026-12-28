@@ -1,6 +1,6 @@
 # Api Cli Contract Milestone 009 — CLI JSON Stream and Inspection Contract
 
-Status: implemented (candidate CI evidence in progress; see closure record)
+Status: closed; implementation and candidate CI verified (see closure record)
 Repository baseline: `a0c349707aacbad291e523f6b565a65b068df8e6`
 Source roadmap: `plans/subsystems/api-cli-contract-roadmap.md#7-milestones`
 Long-term requirements: `plans/000-long-term-specification.md#4-cli-invariants`; `plans/002-long-term-roadmap.md#phase-3--apicli-consolidation`
