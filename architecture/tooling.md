@@ -31,7 +31,7 @@ Manual-only: `cargo deny check licenses|advisories`, `cargo semver-checks check-
 | Workflow | Trigger | Role |
 |----------|---------|------|
 | `ci.yml` | push/PR to `main` | **Required:** single `Check` job, stable Linux x86_64, `./scripts/check.sh` |
-| `assurance.yml` | weekly + manual | MSRV 1.89 matrix + stable compile+tests on Linux aarch64, macOS aarch64, Windows x86_64. Informational only |
+| `assurance.yml` | weekly + manual | MSRV 1.89 checks, isolated library and CLI feature tests on stable Linux x86_64, plus stable compile+tests on Linux aarch64, macOS aarch64, Windows x86_64. Informational only |
 | `external-verification.yml` | monthly + manual | External-tool conformance. Informational only |
 | `fuzz.yml` | weekly + manual single-target dispatch (+ `smoke=true` rotating 3-target subset, 120 s each, week-of-year rotation, full cycle 4 weeks) | Informational only; crash artifacts uploaded |
 | `release-binaries.yml` | manual dispatch for an existing `vX.Y.Z` release tag | Attaches five CLI binaries, sidecars, and installers; never publishes crates |
@@ -53,6 +53,20 @@ build or test a binding. The three binding CI workflows are independent signals
 outside the required gate, and their C/Node/Python tooling is not added to
 `check.sh`. Deep dives: [bindings-c.md](bindings-c.md),
 [bindings-node.md](bindings-node.md), [bindings-python.md](bindings-python.md).
+
+The scheduled/manual assurance feature matrix runs separate locked Cargo test
+invocations for the root library with no default features, each of `async`,
+`parallel`, `signatures`, `detached-manifest`, `iscc`, `conformance`, and `webp`,
+and the `async,parallel` combination. Root default features are empty, so the
+minimal row also covers the default selection. The CLI has separate default and
+no-default feature rows. `fuzz` and `test-seeds` are test-only and not individual
+production-feature rows; the required Check retains its all-features coverage.
+A workflow definition does not itself establish that a particular run passed.
+
+The path-filtered binding workflows provide separate PR signals; full release
+qualification is handled by the manual binding release workflows. Making any
+additional signal required remains a maintainer decision, including accounting
+for path-filtered workflows that may be skipped.
 
 ## Benchmarks
 

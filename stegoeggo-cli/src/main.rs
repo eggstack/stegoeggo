@@ -1,4 +1,5 @@
 mod args;
+mod bounded_read;
 mod keys;
 mod manifest;
 mod output;
@@ -15,8 +16,9 @@ use output::{
     JsonOutput, JsonResourceUsage, EXIT_CONFIG, EXIT_OK,
 };
 use protect::{
-    batch_output_for_file, check_input_output_disjoint, collect_input_files, compute_output_path,
-    output_looks_like_file, process_single_file_with_bytes, read_magic_prefix, write_atomic,
+    batch_output_for_file, check_batch_paths, check_input_output_disjoint, collect_input_files,
+    compute_output_path, output_looks_like_file, process_single_file_with_bytes, read_magic_prefix,
+    write_atomic,
 };
 use request::{
     build_protection_request_with_explicit_options, display_warnings, evidence_profile_for_display,
@@ -26,10 +28,17 @@ use std::fs;
 use std::path::PathBuf;
 use stegoeggo::{ImageOutputFormat, WarningSeverity, DEFAULT_OUTPUT_FORMAT};
 
+macro_rules! progress {
+    ($json:expr, $($arg:tt)*) => {
+        if $json { eprintln!($($arg)*); } else { println!($($arg)*); }
+    };
+}
+
 fn main() {
     match run() {
         Ok(()) => std::process::exit(EXIT_OK),
         Err(e) => {
+            output::emit_error_if_needed(e.as_ref());
             let exit_code = classify_error(e.as_ref());
             eprintln!("Error: {}", e);
             std::process::exit(exit_code);
@@ -52,6 +61,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let matches = Args::command().get_matches_from(&argv);
     let parsed = Args::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    if parsed.protect.json {
+        output::activate_json();
+    }
     run_protect(
         &parsed.protect,
         matches.value_source("level") == Some(ValueSource::CommandLine),
@@ -176,26 +188,39 @@ fn run_command(
             if root_json {
                 args.json = true;
             }
+            if args.json {
+                output::activate_json();
+            }
             run_protect(
                 &args,
                 matches.value_source("level") == Some(ValueSource::CommandLine),
                 matches.value_source("profile") == Some(ValueSource::CommandLine),
             )
         }
-        Command::Inspect(args) => verify::run_inspect(
-            &args.image,
-            &args.key,
-            root_json || args.json,
-            args.verbose,
-            false,
-        ),
-        Command::Verify(args) => verify::run_inspect(
-            &args.image,
-            &args.key,
-            root_json || args.json,
-            args.verbose,
-            true,
-        ),
+        Command::Inspect(args) => {
+            if root_json || args.json {
+                output::activate_json();
+            }
+            verify::run_inspect(
+                &args.image,
+                &args.key,
+                root_json || args.json,
+                args.verbose,
+                false,
+            )
+        }
+        Command::Verify(args) => {
+            if root_json || args.json {
+                output::activate_json();
+            }
+            verify::run_inspect(
+                &args.image,
+                &args.key,
+                root_json || args.json,
+                args.verbose,
+                true,
+            )
+        }
         Command::Version => {
             println!("stegoeggo {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -248,18 +273,10 @@ fn run_protect(
 
     if input_files.is_empty() {
         if args.json {
-            let json_output = JsonOutput {
-                schema_version: 1,
-                status: "failed".to_string(),
-                output_path: None,
-                warnings: Vec::new(),
-                report: None,
-                files: None,
-            };
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json_output).unwrap_or_else(|_| "{}".to_string())
-            );
+            let _ = output::emit_json(&serde_json::json!({
+                "schema_version": 1, "status": "failed", "output_path": null,
+                "warnings": [], "error": "No input files found"
+            }));
         }
         eprintln!("Error: No input files found");
         std::process::exit(EXIT_CONFIG);
@@ -268,13 +285,13 @@ fn run_protect(
     let is_batch = input_files.len() > 1 || args.input.iter().any(|p| p.is_dir());
 
     if args.verbose {
-        println!("stegoeggo CLI");
-        println!("==============");
-        println!("Input files: {}", input_files.len());
+        progress!(args.json, "stegoeggo CLI");
+        progress!(args.json, "==============");
+        progress!(args.json, "Input files: {}", input_files.len());
         if is_batch {
-            println!("Mode: Batch processing");
+            progress!(args.json, "Mode: Batch processing");
         } else {
-            println!("Input: {:?}", input_files[0]);
+            progress!(args.json, "Input: {:?}", input_files[0]);
         }
     }
 
@@ -310,21 +327,39 @@ fn run_protect(
     let evidence_profile = evidence_profile_for_display(args);
 
     if args.verbose {
-        println!("Evidence profile: {:?}", evidence_profile);
-        println!("Intensity: {}", request.intensity());
-        println!("Seed: {:?}", request.seed());
+        progress!(args.json, "Evidence profile: {:?}", evidence_profile);
+        progress!(args.json, "Intensity: {}", request.intensity());
+        progress!(args.json, "Seed: {:?}", request.seed());
         if let Some(ref fmt) = request.processing().output_format {
-            println!("Output format: {:?}", fmt);
+            progress!(args.json, "Output format: {:?}", fmt);
         }
-        println!("JPEG quality: {}", request.processing().jpeg_quality);
-        println!(
+        progress!(
+            args.json,
+            "JPEG quality: {}",
+            request.processing().jpeg_quality
+        );
+        progress!(
+            args.json,
             "Progressive JPEG: {}",
             request.processing().progressive_jpeg
         );
-        println!("Rights metadata: {}", request.channels().rights_metadata);
-        println!("Hidden marker: {:?}", request.channels().hidden_marker);
-        println!("Authentication: {:?}", request.channels().authentication);
-        println!(
+        progress!(
+            args.json,
+            "Rights metadata: {}",
+            request.channels().rights_metadata
+        );
+        progress!(
+            args.json,
+            "Hidden marker: {:?}",
+            request.channels().hidden_marker
+        );
+        progress!(
+            args.json,
+            "Authentication: {:?}",
+            request.channels().authentication
+        );
+        progress!(
+            args.json,
             "MAC key: {}",
             if request.mac_key().is_some() {
                 "set"
@@ -333,13 +368,46 @@ fn run_protect(
             }
         );
         if let Some(dmi) = request.policy().to_dmi_value() {
-            println!("DMI: {}", dmi.as_str());
+            progress!(args.json, "DMI: {}", dmi.as_str());
         }
         if is_batch {
-            println!("Parallel jobs: {}", args.jobs);
+            progress!(args.json, "Parallel jobs: {}", args.jobs);
         }
     }
 
+    if args.dry_run && args.json {
+        let mut plans = Vec::new();
+        let mut strict_failed = false;
+        for input_path in &input_files {
+            let input_format = detect_input_format(input_path)?;
+            let plan = stegoeggo::resolve_request(&request, input_format)?;
+            let warnings: Vec<String> = plan.warnings().iter().map(ToString::to_string).collect();
+            strict_failed |= args.strict
+                && plan
+                    .warnings()
+                    .iter()
+                    .any(|w| w.severity_for_profile(evidence_profile) == WarningSeverity::Error);
+            plans.push(serde_json::json!({
+                "input_path": input_path.display().to_string(),
+                "effective_policy": format!("{:?}", plan.effective_policy()),
+                "effective_dmi": plan.effective_dmi().map(|v| v.as_str().to_string()),
+                "rights_metadata": plan.channels().rights_metadata,
+                "hidden_marker": format!("{:?}", plan.channels().hidden_marker),
+                "authentication": format!("{:?}", plan.channels().authentication),
+                "input_format": format!("{:?}", plan.input_format()),
+                "output_format": format!("{:?}", plan.output_format()),
+                "seed": plan.seed(), "intensity": plan.intensity(),
+                "metadata_only": plan.is_metadata_only(), "warnings": warnings
+            }));
+        }
+        output::emit_json(&serde_json::json!({"schema_version": 1,
+            "status": if strict_failed { "error" } else { "ok" },
+            "output_path": null, "warnings": [], "plans": plans}))?;
+        if strict_failed {
+            return Err(STRICT_ERROR.into());
+        }
+        return Ok(());
+    }
     if args.dry_run {
         let mut strict_failed = false;
         for input_path in &input_files {
@@ -387,82 +455,62 @@ fn run_protect(
 
         batch_output_for_file(&args.output, &input_files)?;
 
-        #[allow(clippy::type_complexity)]
-        let results: Vec<
-            Result<(PathBuf, PathBuf, Vec<stegoeggo::ProtectionWarning>), (PathBuf, String)>,
-        > = if args.jobs > 1 {
-            let mut seen: HashMap<PathBuf, usize> = HashMap::new();
-            // Only the output path is resolved up front, and it needs just a magic
-            // prefix. The full bytes are read inside the worker so peak memory is
-            // bounded by the pool size rather than the total size of every input.
-            let mut batch_inputs: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(input_files.len());
-            for input_path in &input_files {
+        let mut seen: HashMap<PathBuf, usize> = HashMap::new();
+        let batch_inputs: Vec<(PathBuf, PathBuf)> = input_files
+            .iter()
+            .map(|input_path| {
                 let detected = read_magic_prefix(input_path)
                     .ok()
                     .and_then(|prefix| ImageOutputFormat::from_magic_bytes(&prefix))
                     .unwrap_or(DEFAULT_OUTPUT_FORMAT);
-                let effective_format = output_format.unwrap_or(detected);
-                let out_path =
-                    compute_output_path(input_path, &args.output, effective_format, &mut seen);
-                batch_inputs.push((input_path.clone(), out_path));
-            }
+                let out_path = compute_output_path(
+                    input_path,
+                    &args.output,
+                    output_format.unwrap_or(detected),
+                    &mut seen,
+                );
+                (input_path.clone(), out_path)
+            })
+            .collect();
+        let outputs: Vec<PathBuf> = batch_inputs
+            .iter()
+            .map(|(_, output)| output.clone())
+            .collect();
+        check_batch_paths(&input_files, &outputs)?;
 
+        let process = |(input_path, override_output): &(PathBuf, PathBuf)| {
+            let limits = request.resource_limits().cloned().unwrap_or_default();
+            let input_bytes = bounded_read::read_image(input_path, &limits)
+                .map_err(|e| (input_path.clone(), e.to_string()))?;
+            process_single_file_with_bytes(
+                input_path,
+                &input_bytes,
+                &args.output,
+                output_format,
+                &request,
+                args.verbose,
+                Some(override_output.clone()),
+            )
+            .map(|(output, warnings)| (input_path.clone(), output, warnings))
+            .map_err(|e| (input_path.clone(), e.to_string()))
+        };
+        #[allow(clippy::type_complexity)]
+        let results: Vec<
+            Result<(PathBuf, PathBuf, Vec<stegoeggo::ProtectionWarning>), (PathBuf, String)>,
+        > = if args.jobs > 1 {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(args.jobs)
                 .build()
                 .map_err(|e| format!("cannot build a {}-thread worker pool: {e}", args.jobs))?;
-
             pool.install(|| {
                 batch_inputs
                     .par_iter()
                     .with_max_len(1)
-                    .map(|(input_path, override_output)| {
-                        let input_bytes = match fs::read(input_path) {
-                            Ok(bytes) => bytes,
-                            Err(e) => return Err((input_path.clone(), e.to_string())),
-                        };
-                        process_single_file_with_bytes(
-                            input_path,
-                            &input_bytes,
-                            &args.output,
-                            output_format,
-                            &request,
-                            args.verbose,
-                            Some(override_output.clone()),
-                        )
-                        .map(|(output, warnings)| (input_path.clone(), output, warnings))
-                        .map_err(|e| (input_path.clone(), e.to_string()))
-                    })
-                    .collect::<Vec<_>>()
+                    .map(process)
+                    .collect()
             })
         } else {
-            let mut seen: HashMap<PathBuf, usize> = HashMap::new();
-
-            input_files
-                .iter()
-                .map(|input_path| {
-                    let input_bytes_preview =
-                        fs::read(input_path).map_err(|e| (input_path.clone(), e.to_string()))?;
-                    let detected = ImageOutputFormat::from_magic_bytes(&input_bytes_preview)
-                        .unwrap_or(DEFAULT_OUTPUT_FORMAT);
-                    let effective_format = output_format.unwrap_or(detected);
-
-                    let override_output =
-                        compute_output_path(input_path, &args.output, effective_format, &mut seen);
-
-                    process_single_file_with_bytes(
-                        input_path,
-                        &input_bytes_preview,
-                        &args.output,
-                        output_format,
-                        &request,
-                        args.verbose,
-                        Some(override_output),
-                    )
-                    .map(|(output, warnings)| (input_path.clone(), output, warnings))
-                    .map_err(|e| (input_path.clone(), e.to_string()))
-                })
-                .collect()
+            batch_inputs.iter().map(process).collect()
         };
 
         let mut success_count = 0;
@@ -525,7 +573,7 @@ fn run_protect(
                 report: None,
                 files: Some(json_files),
             };
-            println!("{}", serde_json::to_string_pretty(&json_output)?);
+            output::emit_json(&json_output)?;
         }
 
         if args.verbose || !failed_files.is_empty() {
@@ -553,7 +601,12 @@ fn run_protect(
     }
 
     let input_path = &input_files[0];
-    let input_bytes = fs::read(input_path)?;
+    let input_bytes = bounded_read::read_image(
+        input_path,
+        request
+            .resource_limits()
+            .unwrap_or(&stegoeggo::resource_limits::ResourceLimits::default()),
+    )?;
 
     let detected_format =
         ImageOutputFormat::from_magic_bytes(&input_bytes).unwrap_or(DEFAULT_OUTPUT_FORMAT);
@@ -641,7 +694,7 @@ fn run_protect(
             }),
             files: None,
         };
-        println!("{}", serde_json::to_string_pretty(&json_output)?);
+        output::emit_json(&json_output)?;
 
         if strict_failed {
             return Err(STRICT_ERROR.into());
@@ -690,18 +743,10 @@ fn detect_input_format(
 /// instead of letting it surface later as an I/O failure with exit 1.
 fn emit_verify_config_error(json: bool, message: &str) -> ! {
     if json {
-        let json_output = JsonOutput {
-            schema_version: 1,
-            status: "failed".to_string(),
-            output_path: None,
-            warnings: Vec::new(),
-            report: None,
-            files: None,
-        };
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json_output).unwrap_or_else(|_| "{}".to_string())
-        );
+        let _ = output::emit_json(&serde_json::json!({
+            "schema_version": 1, "status": "failed", "output_path": null,
+            "warnings": [], "error": message
+        }));
     }
     eprintln!("Error: {message}");
     std::process::exit(EXIT_CONFIG);

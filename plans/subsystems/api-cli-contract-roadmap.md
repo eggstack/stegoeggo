@@ -1,6 +1,6 @@
 # API and CLI Contract Roadmap
 
-Status: closed
+Status: active
 
 Long-term references:
 
@@ -52,20 +52,46 @@ release publication.
 
 ## 4. Current state
 
-Closed at 0.4.2. `STABILITY.md` freezes stable functions/types/commands;
+Original M1–M6 closed at 0.4.2. `STABILITY.md` freezes stable functions/types/commands;
 deprecated adapters retained through 0.x. Evidence:
 `tests/request_api.rs`, `tests/request_aux_convergence.rs`,
 `tests/robustness.rs`, `tests/plan065_legacy_compat.rs`,
 `examples/` compiling.
 
+Source review at `a0c349707aacbad291e523f6b565a65b068df8e6` identified new
+corrective work: cross-input batch collisions, full CLI reads before library byte
+limits, JSON stdout contamination, and omitted inspection policy facts. It also
+identified consumer-admission guidance and private orchestration maintenance.
+M007–M011 are implemented in the candidate. The final required local check,
+feature matrix, binding suites and corrected M011 benchmark passed. Candidate-
+specific GitHub workflow results are being gathered. Existing closed milestones
+are not reopened.
+
 ## 5. Target architecture
 
-No change through 0.x; v1 removals deferred to Phase 5.
+Preserve the 0.x public API and byte/pixel split; v1 removals remain deferred.
+Add one preflighted batch destination plan, bounded CLI ingestion, and compatible
+JSON projections. Consumer examples own admission and worker lifetime; the library
+keeps its existing concurrency boundary. Private preparation/execution convergence
+follows corrective closure and does not introduce extra report work on cheap paths.
 
 ## 6. Dependency graph
 
 Rights-metadata M1–M2 + stego-carrier M3 (interface contracts, stable)
-→ API/CLI milestones (hard). All closed.
+→ original API/CLI milestones (hard). All original milestones closed.
+
+New follow-ups:
+
+- M007 batch preservation and M008 bounded reads have no hard dependencies.
+- M009 JSON contract has no hard dependencies; sequence after M007/M008 when
+  editing shared CLI files to avoid overlapping changes.
+- M010 consumer-owned async integration is implemented; it adds no
+  production executor or global scheduler.
+- M007 + M008 + M009 accepted closure → M011 acceptance (hard). The user requested
+  all milestones, so M011 implementation is in progress after the initial combined
+  check; its closure still requires accepted prerequisite evidence.
+- Maintenance-quality M007 configuration assurance is an independent evidence
+  workstream; required-gate changes remain a separate maintainer decision.
 
 ## 7. Milestones
 
@@ -82,29 +108,56 @@ Rights-metadata M1–M2 + stego-carrier M3 (interface contracts, stable)
   `086`–`089` (interface to release-distribution). Class: polish.
 - M6 command-surface simplification — flat `098`. Class: capability.
 
+- **M007 — Batch input preservation.** Class: invariant. Resolve and validate all
+  destinations against all selected input identities before any worker writes.
+- **M008 — Bounded CLI file reads.** Class: invariant. Enforce existing image and
+  manifest byte bounds during ingestion, before full buffering.
+- **M009 — CLI JSON stream and inspection contract.** Class: capability. Keep
+  stdout machine-readable across flags/failures and expose rights facts through
+  backward-compatible schema-v1 additions.
+- **M010 — Bounded async consumer integration.** Class: capability. Provide a
+  compiling, tested consumer recipe for admission before buffering and correct
+  worker-owned permit lifetime under cancellation.
+- **M011 — Canonical processing orchestration.** Class: infrastructure; implementation
+  and local equivalence/performance evidence complete, candidate CI pending.
+  Share private preparation/execution after M007–M009 correctness closure without
+  changing stable projections, error precedence, or cheap-path work.
+
 ## 8. Cross-cutting requirements
 
 Compat: 0.x aliases (root positional syntax, `--verify`) retained;
 removal tracked in `DEPRECATIONS.md`. Docs: `docs/cli-usage.md`,
 `docs/rust-api.md`, `docs/migration-v0.3.md`,
 `architecture/cli.md`. MSRV 1.89; `forbid(unsafe_code)`; examples keep
-compiling.
+compiling. JSON fields retain names/types/meaning within schema v1; additions
+are explicit and nullable where appropriate. No new blanket overwrite default,
+global async limit, CI gate, cryptographic algorithm change, or public API removal
+is authorized by these follow-up plans.
 
 ## 9. Verification strategy
 
 Request/compat/robustness suites + `./scripts/check.sh`; CLI rehearsal
 scripts for installer/updater-adjacent claims live in
-release-distribution.
+release-distribution. New milestones require the failing baseline reproduction
+where applicable, negative/partial-failure evidence, and their exact targeted
+commands before closure. M010 tests permit lifetime under cancellation; M011
+requires downstream binding compatibility and no-extra-work/performance evidence.
 
 ## 10. Risks and decision points
 
-None open. `has_notice()`-for-any-DMI and `Option<bool>` injection
-semantics are documented gotchas.
+`has_notice()`-for-any-DMI and `Option<bool>` injection semantics remain documented
+gotchas. Batch preflight does not promise protection against hostile external path
+mutation. Encoded byte limits are not total RSS limits. Async permits must remain
+owned by the worker, not the cancelled waiter. JSON additions must not redefine
+old fields. Blanket no-clobber behavior, a public async executor, or required-gate
+promotion would require separately reviewed scope/decisions.
 
 ## 11. Completion definition
 
-Met: converged canonical surface with frozen stability promises and a
-documented compatibility boundary.
+Original M1–M6 completion remains accepted. Each new milestone closes only with its
+named accepted closure record, observable acceptance criteria, and exact verification
+evidence. The roadmap remains active for conditional M007–M011 evidence; infrastructure M011
+cannot substitute for the corrective capability/invariant evidence.
 
 ## 12. Milestone status table
 
@@ -116,3 +169,8 @@ documented compatibility boundary.
 | M4 pre-v1 convergence | closed | flat `081`/`082`/`083`/`084` | `081-status.md`–`084-status.md` (as present) | — |
 | M5 dep consolidation | closed | flat `086`–`089` | `086-status.md`–`089-status.md` (as present) | — |
 | M6 command surface | closed | flat `098` | `098-status.md` | — |
+| M007 batch input preservation | closing | `plans/implementation/api-cli-contract/007-batch-input-preservation.md` | `plans/closure/api-cli-contract/007-status.md` | candidate-specific CI pending |
+| M008 bounded CLI reads | closing | `plans/implementation/api-cli-contract/008-bounded-cli-file-reads.md` | `plans/closure/api-cli-contract/008-status.md` | candidate-specific CI pending; coordinate shared CLI files with M007 |
+| M009 JSON contract | closing | `plans/implementation/api-cli-contract/009-cli-json-contract.md` | `plans/closure/api-cli-contract/009-status.md` | candidate-specific CI pending; shared CLI files tested together |
+| M010 bounded async consumer integration | closing | `plans/implementation/api-cli-contract/010-bounded-async-integration.md` | `plans/closure/api-cli-contract/010-status.md` | candidate-specific CI pending; consumer-owned controls only |
+| M011 processing orchestration | closing | `plans/implementation/api-cli-contract/011-canonical-processing-orchestration.md` | `plans/closure/api-cli-contract/011-status.md` | local benchmark corrected and passed; candidate-specific CI pending |

@@ -99,3 +99,10 @@ Intentional separate traversals remain for genuinely different parsing domains: 
 ## Integration with ProtectionRequest
 
 `ProtectionRequest` carries an optional `ResourceLimits`. If not set, the pipeline default (`ResourceLimits::default()`) is used. Limits are always enforced unconditionally — even when the caller did not set an explicit `max_dimension`.
+
+## CLI ingestion
+
+The CLI enforces the image byte limit while reading from the opened file, before
+the byte API receives its input. Detached manifest JSON is similarly bounded by
+`max_detached_manifest_bytes`. A read probes at most one byte beyond the limit.
+These input bounds do not bound aggregate or decoded-image memory.

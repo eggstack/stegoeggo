@@ -119,11 +119,16 @@ Pass multiple files or a directory to process a batch. Batch output is flat, and
 `--output` is treated as a file when it has an extension or already exists as
 a file. Otherwise it is treated as an output directory. A batch writes one
 output per input and requires a directory output path, so a file-valued output
-path is rejected for batch processing.
+path is rejected for batch processing. Before processing, the CLI checks that no batch output resolves to any selected input; a collision exits with a configuration error before any output is written.
 
 Use `--json` for machine-readable output. For `protect`, a batch produces one
 JSON document with a `files` array. `--dry-run` prints the plan without writing
 protected output.
+
+Image files are read with the library’s input byte limit (100 MiB by default).
+Detached manifest JSON is limited to 1 MiB. Oversized inputs are rejected while
+reading, before processing or writing their outputs. These limits do not bound
+decoded image memory or total process memory.
 
 ## Inspect and verify
 
@@ -170,3 +175,15 @@ See [DEPRECATIONS.md](../DEPRECATIONS.md) for the full compatibility inventory.
 The legacy `--verify` flag always exits `0`; read its output to determine
 the reported protection state. Invalid combinations, such as
 `--verify --output`, fail with exit code `2` before verification.
+
+JSON inspection retains the version 1 compatibility fields and adds
+`has_notice`, `dmi`, `canonical_dmi`, `legacy_dmi`, `dmi_conflict`,
+`tdm_reserved`, `authenticated`, and the remaining displayed rights fields.
+Absent values are `null`; an observed `allowed` or `unspecified` value is not a
+prohibition. For example, an image without a notice reports `"has_notice": false`
+and `"dmi": null`. Command `status` describes the command result, not ownership.
+
+With `protect --dry-run --json`, the `plans` array describes resolved plans and
+no protected file is written. Runtime errors before a report is emitted produce a JSON document with
+`"status": "failed"` and an `error` string; diagnostics and verbose progress
+are written to stderr. Existing exit codes continue to apply.

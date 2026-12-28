@@ -12,6 +12,12 @@ The canonical execution path for `process_request_bytes*` functions:
 ProtectionRequest → resolve_request() → ResolvedProtectionPlan → execute_plan_bytes()
 ```
 
+The three request-byte projections use a shared private preparation and execution
+helper. It enforces the input limit, detects the format, resolves and validates
+the request, and invokes the plan executor once. The bytes-only path returns
+the bytes directly. The warnings path adds runtime embedding warnings; only the
+report path inspects output metadata and finalizes resource usage.
+
 Three crate-private executors in `src/pipeline.rs` perform the actual work, dispatched by a crate-private `process_plan_bytes()` router with a `warnings_from_embed_outcome()` helper. Container resource accounting is owned by `src/container_walk.rs` (`observe_container_work()`), which the executors call after each metadata-injection step:
 
 - `execute_metadata_only()` — Same-format and cross-format metadata injection using plan fields directly (no `ProtectionContext` reconstruction)

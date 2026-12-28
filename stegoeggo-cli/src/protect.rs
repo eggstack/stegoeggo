@@ -200,6 +200,75 @@ pub(crate) fn check_input_output_disjoint(input: &Path, output: &Path) -> Result
     Ok(())
 }
 
+pub(crate) fn check_batch_paths(inputs: &[PathBuf], outputs: &[PathBuf]) -> Result<(), Error> {
+    fn resolved(path: &Path) -> Result<PathBuf, Error> {
+        if path.exists() {
+            return path.canonicalize().map_err(Error::Io);
+        }
+        let mut missing = Vec::new();
+        let mut current = path;
+        while !current.exists() {
+            missing.push(
+                current
+                    .file_name()
+                    .ok_or_else(|| {
+                        Error::Config(format!("Cannot resolve output path {}", path.display()))
+                    })?
+                    .to_os_string(),
+            );
+            current = current
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+        }
+        let mut result = current.canonicalize()?;
+        for component in missing.iter().rev() {
+            result.push(component);
+        }
+        Ok(result)
+    }
+    let mut resolved_inputs = HashMap::new();
+    #[cfg(unix)]
+    let mut input_ids = HashMap::new();
+    for input in inputs {
+        resolved_inputs.insert(resolved(input)?, input);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let metadata = fs::metadata(input)?;
+            input_ids.insert((metadata.dev(), metadata.ino()), input);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for output in outputs {
+        let destination = resolved(output)?;
+        if !seen.insert(destination.clone()) {
+            return Err(Error::Config(format!(
+                "Duplicate batch output: {}",
+                output.display()
+            )));
+        }
+        let same_path = resolved_inputs.get(&destination).copied();
+        #[cfg(unix)]
+        let same_file = {
+            use std::os::unix::fs::MetadataExt as _;
+            fs::metadata(output)
+                .ok()
+                .and_then(|metadata| input_ids.get(&(metadata.dev(), metadata.ino())).copied())
+        };
+        #[cfg(not(unix))]
+        let same_file: Option<&PathBuf> = None;
+        if let Some(input) = same_path.or(same_file) {
+            return Err(Error::Config(format!(
+                "Batch output {} collides with input {}",
+                output.display(),
+                input.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn compute_output_path(
     input_path: &Path,
     output_dir: &Option<PathBuf>,
@@ -246,7 +315,12 @@ pub(crate) fn process_single_file(
     verbose: bool,
     override_output: Option<PathBuf>,
 ) -> Result<(PathBuf, Vec<ProtectionWarning>), Error> {
-    let input_bytes = fs::read(input_path).map_err(Error::Io)?;
+    let input_bytes = crate::bounded_read::read_image(
+        input_path,
+        request
+            .resource_limits()
+            .unwrap_or(&stegoeggo::resource_limits::ResourceLimits::default()),
+    )?;
     process_single_file_with_bytes(
         input_path,
         &input_bytes,
@@ -347,6 +421,33 @@ mod tests {
     use std::collections::HashMap;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn batch_preflight_checks_input_and_output_aliases() {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("original.png");
+        fs::write(&input, b"image").unwrap();
+        let missing = temp.path().join("new").join("deeper").join("out.png");
+        assert!(check_batch_paths(std::slice::from_ref(&input), &[missing]).is_ok());
+        assert!(
+            check_batch_paths(std::slice::from_ref(&input), std::slice::from_ref(&input)).is_err()
+        );
+        let duplicate = temp.path().join("result.png");
+        assert!(check_batch_paths(
+            std::slice::from_ref(&input),
+            &[duplicate.clone(), duplicate]
+        )
+        .is_err());
+        #[cfg(unix)]
+        {
+            let hard = temp.path().join("hard.png");
+            fs::hard_link(&input, &hard).unwrap();
+            assert!(check_batch_paths(std::slice::from_ref(&input), &[hard]).is_err());
+            let link = temp.path().join("link.png");
+            std::os::unix::fs::symlink(&input, &link).unwrap();
+            assert!(check_batch_paths(std::slice::from_ref(&input), &[link]).is_err());
+        }
+    }
 
     #[test]
     fn collect_input_files_returns_sorted_paths() {

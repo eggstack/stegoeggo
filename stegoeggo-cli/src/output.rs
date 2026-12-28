@@ -117,4 +117,46 @@ pub(crate) struct JsonVerifyOutput {
     pub(crate) ai_constraints: Option<String>,
     pub(crate) stego_status: String,
     pub(crate) evidence_strength: String,
+    pub(crate) has_notice: bool,
+    pub(crate) dmi: Option<String>,
+    pub(crate) canonical_dmi: Option<String>,
+    pub(crate) legacy_dmi: Option<String>,
+    pub(crate) dmi_conflict: bool,
+    pub(crate) tdm_reserved: Option<bool>,
+    pub(crate) creator: Option<String>,
+    pub(crate) contact: Option<String>,
+    pub(crate) usage_terms: Option<String>,
+    pub(crate) credit_line: Option<String>,
+    pub(crate) copyright_owner: Option<String>,
+    pub(crate) licensor_name: Option<String>,
+    pub(crate) licensor_email: Option<String>,
+    pub(crate) licensor_url: Option<String>,
+    pub(crate) metadata_date: Option<String>,
+    pub(crate) notice_applied_at: Option<String>,
+    pub(crate) protection_seed: Option<u64>,
+    pub(crate) authenticated: bool,
+}
+
+static JSON_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static JSON_EMITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn activate_json() {
+    JSON_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn emit_json<T: serde::Serialize>(value: &T) -> Result<(), serde_json::Error> {
+    let text = serde_json::to_string_pretty(value)?;
+    JSON_EMITTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    use std::io::Write as _;
+    writeln!(std::io::stdout().lock(), "{text}").map_err(serde_json::Error::io)
+}
+
+pub(crate) fn emit_error_if_needed(error: &dyn std::error::Error) {
+    use std::sync::atomic::Ordering;
+    if JSON_ACTIVE.load(Ordering::Relaxed) && !JSON_EMITTED.load(Ordering::Relaxed) {
+        let _ = emit_json(&serde_json::json!({
+            "schema_version": 1, "status": "failed", "output_path": null,
+            "warnings": [], "error": error.to_string()
+        }));
+    }
 }

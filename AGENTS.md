@@ -21,7 +21,7 @@ Individual steps: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-
 
 `ci.yml` is **not** the only workflow that runs on pull requests. `c-binding.yml`, `node-binding.yml`, `python-binding.yml`, and `release-drift.yml` also trigger on push **and** PR to `main` (path-filtered) and are non-blocking but *will* go red. Because `bindings/` is excluded from the Cargo workspace, `check.sh` cannot see a binding at all — a `src/` change that breaks a binding export fails in those workflows, not in required CI.
 
-`assurance.yml` (MSRV 1.89 + Linux aarch64 / macOS aarch64 / Windows x86_64), `external-verification.yml`, and `fuzz.yml` are genuinely scheduled/manual and informational. `release-binaries.yml`, `release-c.yml`, `release-node.yml`, and `release-python.yml` are manual-dispatch and never publish. Full matrix: `architecture/tooling.md`.
+`assurance.yml` (isolated library/CLI feature tests, MSRV 1.89 + Linux aarch64 / macOS aarch64 / Windows x86_64), `external-verification.yml`, and `fuzz.yml` are genuinely scheduled/manual and informational. `release-binaries.yml`, `release-c.yml`, `release-node.yml`, and `release-python.yml` are manual-dispatch and never publish. Full matrix: `architecture/tooling.md`.
 
 ## Workspace
 

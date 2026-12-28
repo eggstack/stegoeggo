@@ -378,3 +378,185 @@ fn jobs_flag_runs_the_batch_and_matches_serial_output() {
         );
     }
 }
+
+#[test]
+fn batch_never_overwrites_another_input() {
+    for jobs in ["1", "2"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tmp.path().join("photo.png");
+        let second = tmp.path().join("photo_protected.png");
+        create_test_png(&first);
+        create_test_png(&second);
+        let a = fs::read(&first).unwrap();
+        let b = fs::read(&second).unwrap();
+        let result = protect(&[
+            "protect".as_ref(),
+            tmp.path().as_os_str(),
+            "-o".as_ref(),
+            tmp.path().as_os_str(),
+            "--jobs".as_ref(),
+            jobs.as_ref(),
+        ]);
+        assert_eq!(result.status.code(), Some(2));
+        assert_eq!(fs::read(&first).unwrap(), a);
+        assert_eq!(fs::read(&second).unwrap(), b);
+        assert!(!tmp.path().join("photo_protected_protected.png").exists());
+    }
+}
+
+#[test]
+fn json_verbose_and_dry_run_are_single_documents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("image.png");
+    let output = tmp.path().join("out.png");
+    create_test_png(&input);
+    for dry_run in [false, true] {
+        let mut command = Command::new(cli_bin());
+        command
+            .arg("protect")
+            .arg(&input)
+            .arg("-o")
+            .arg(&output)
+            .args(["--json", "--verbose"]);
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(json["schema_version"], 1);
+        if dry_run {
+            assert_eq!(json["plans"].as_array().unwrap().len(), 1);
+            assert!(!output.exists());
+        } else {
+            fs::remove_file(&output).unwrap();
+        }
+    }
+}
+
+#[test]
+fn json_runtime_error_and_notice_fields_are_structured() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = Command::new(cli_bin())
+        .arg("inspect")
+        .arg(tmp.path().join("missing.png"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(error["status"], "failed");
+    let image = tmp.path().join("image.png");
+    create_test_png(&image);
+    let result = Command::new(cli_bin())
+        .arg("inspect")
+        .arg(&image)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["has_notice"], false);
+    assert!(json["dmi"].is_null());
+    assert_eq!(json["dmi_conflict"], false);
+    assert_eq!(json["authenticated"], false);
+}
+
+#[test]
+fn batch_json_verbose_remains_one_document() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tmp.path().join("first.png");
+    let second = tmp.path().join("second.png");
+    let out = tmp.path().join("outputs");
+    create_test_png(&first);
+    create_test_png(&second);
+    let result = Command::new(cli_bin())
+        .arg("protect")
+        .arg(&first)
+        .arg(&second)
+        .arg("-o")
+        .arg(&out)
+        .args(["--json", "--verbose"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["files"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn inspect_json_includes_observed_policy_and_notice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let image = tmp.path().join("image.png");
+    let output = tmp.path().join("protected.png");
+    create_test_png(&image);
+    let protected = Command::new(cli_bin())
+        .arg("protect")
+        .arg(&image)
+        .arg("-o")
+        .arg(&output)
+        .args(["--rights-policy", "allowed", "--preset", "legal-notice"])
+        .output()
+        .unwrap();
+    assert!(
+        protected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&protected.stderr)
+    );
+    let result = Command::new(cli_bin())
+        .arg("inspect")
+        .arg(&output)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["has_notice"], true);
+    assert!(json["dmi"].is_string());
+    assert!(json["canonical_dmi"].is_string());
+    assert_eq!(json["dmi_conflict"], false);
+}
+
+#[test]
+fn inspect_json_reports_conflicting_canonical_and_legacy_policy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("conflict.jpg");
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode(&[127; 8 * 8 * 3], 8, 8, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:plus="http://ns.useplus.org/ldf/xmp/1.0/" xmlns:iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" plus:DataMining="http://ns.useplus.org/ldf/vocab/DMI-ALLOWED" Iptc4xmpExt:DMI-Prohibited="ProhibitedAiMlTraining"/></rdf:RDF></x:xmpmeta>"#;
+    let prefix = b"http://ns.adobe.com/xap/1.0/\0";
+    let len = u16::try_from(2 + prefix.len() + xmp.len()).unwrap();
+    let mut with_xmp = jpeg[..2].to_vec();
+    with_xmp.extend_from_slice(&[0xff, 0xe1]);
+    with_xmp.extend_from_slice(&len.to_be_bytes());
+    with_xmp.extend_from_slice(prefix);
+    with_xmp.extend_from_slice(xmp);
+    with_xmp.extend_from_slice(&jpeg[2..]);
+    fs::write(&path, with_xmp).unwrap();
+    let result = Command::new(cli_bin())
+        .arg("inspect")
+        .arg(path)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["canonical_dmi"], "Allowed");
+    assert_eq!(json["legacy_dmi"], "ProhibitedAiMlTraining");
+    assert_eq!(json["dmi_conflict"], true);
+}

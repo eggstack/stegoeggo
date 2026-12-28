@@ -95,3 +95,24 @@ as compatibility adapters during 0.x. New code should use
 Complete examples are in [`examples/`](https://github.com/eggstack/stegoeggo/blob/main/examples):
 `protect_and_verify.rs`, `legal_metadata.rs`, `generic_stego.rs`, and
 `verify_saved.rs`.
+
+### Bounded service admission
+
+Async wrappers run image work on Tokio's blocking pool; they do not limit the
+number of callers or aggregate memory. For an admission-controlled integration,
+see `examples/bounded_async_integration.rs` (run with `cargo run --features
+async --example bounded_async_integration -- image.png`). It obtains an owned
+permit before reading, rejects saturation immediately, bounds input bytes, and
+moves the permit into the blocking closure that calls the synchronous report API.
+The permit remains occupied until the work actually finishes, even if its
+`JoinHandle` is dropped. Hold a separate body limit at the HTTP ingress and read
+streaming bodies incrementally after admission; the example uses synchronous
+local file I/O and is not an HTTP handler.
+
+A timeout or disconnected client does not stop a `spawn_blocking` closure that
+has started, and runtime shutdown may wait for it. A permit attached only to a
+future awaiting an existing async wrapper can be dropped too early on
+cancellation. Encoded-byte and concurrency limits do not bound decoded memory,
+CPU time, or the size of an upstream queue. Batch operations need their own
+per-image and aggregate memory and concurrency limits: one permit for a Rayon
+batch does not provide those bounds.

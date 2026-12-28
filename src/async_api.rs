@@ -13,6 +13,11 @@
 //! All functions take owned data (`Vec<u8>`, `DynamicImage`, `ProtectionRequest`)
 //! rather than borrows to satisfy `spawn_blocking`'s `Send + 'static` requirement.
 //!
+//! These wrappers do not bound aggregate concurrency or queued input. Dropping
+//! an awaiting future does not stop blocking work that has started. For
+//! consumer-owned admission held until work completes, see
+//! `examples/bounded_async_integration.rs` and the Rust API guide.
+//!
 //! # Usage
 //!
 //! ## Single image processing (WAF hot path)
@@ -36,6 +41,8 @@
 //! ## Parallel batch processing (CDN origin)
 //!
 //! ```no_run
+//! # #[cfg(feature = "parallel")]
+//! # {
 //! use stegoeggo::{process_request_bytes_parallel_async, ProtectionRequest, RightsNotice, RightsPolicy};
 //!
 //! # #[tokio::main] async fn main() -> Result<(), stegoeggo::Error> {
@@ -47,6 +54,7 @@
 //! let images: Vec<Vec<u8>> = vec![std::fs::read("a.png")?, std::fs::read("b.png")?];
 //! let protected = process_request_bytes_parallel_async(images, request).await?;
 //! # Ok(())
+//! # }
 //! # }
 //! ```
 //!

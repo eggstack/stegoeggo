@@ -60,6 +60,72 @@ jobs:
       - name: Library unit tests (all features)
         run: cargo test -p stegoeggo --lib --locked --all-features
 
+  library-feature-tests:
+    name: Library features (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: minimal
+            features: ""
+          - label: async
+            features: async
+          - label: parallel
+            features: parallel
+          - label: signatures
+            features: signatures
+          - label: detached-manifest
+            features: detached-manifest
+          - label: iscc
+            features: iscc
+          - label: conformance
+            features: conformance
+          - label: webp
+            features: webp
+          - label: async-parallel
+            features: async,parallel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Record toolchain evidence
+        run: rustc --version && cargo --version
+      - name: Test isolated feature selection
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          if [ -z "$FEATURES" ]; then
+            cargo test -p stegoeggo --locked --no-default-features
+          else
+            cargo test -p stegoeggo --locked --no-default-features --features "$FEATURES"
+          fi
+
+  cli-feature-tests:
+    name: CLI features (${{ matrix.features }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        features: [default, minimal]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Record toolchain evidence
+        run: rustc --version && cargo --version
+      - name: Test CLI feature selection
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          if [ "$FEATURES" = minimal ]; then
+            cargo test -p stegoeggo-cli --locked --no-default-features
+          else
+            cargo test -p stegoeggo-cli --locked
+          fi
+
   platform-macos:
     name: Platform macOS aarch64
     runs-on: macos-latest

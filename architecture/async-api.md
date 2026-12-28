@@ -64,3 +64,17 @@ Async functions take owned types (`Vec<u8>`, `DynamicImage`, `ProtectionRequest`
 
 - **lib.rs**: Request-based async functions delegate to the synchronous `process_request_bytes`, `process_request_bytes_with_warnings`, `process_request_bytes_with_report`, `process_request_bytes_parallel`, `process_request_bytes_with_warnings_parallel`, `process_request_bytes_with_report_parallel`, and `verify_image_bytes` functions. The sync `verify_image_bytes` returns `VerificationStatus` directly (not `Result`); the async wrapper returns `Result<VerificationStatus>` only because the `spawn_blocking` join can fail
 - **Error mapping**: `tokio::task::JoinError` is mapped to `Error::Task` (cancelled/panicked/other distinguished in `join_err`)
+
+## Consumer admission and cancellation
+
+The library does not own proxy admission, HTTP body limits, or cancellation.
+`examples/bounded_async_integration.rs` illustrates a consumer-owned semaphore:
+it rejects saturation before reading, reads at most the input limit plus one,
+and moves an owned permit into the same blocking closure as the synchronous
+request API. Dropping the awaiter cannot release the permit while work continues.
+The example reads local files synchronously; production HTTP handlers should
+admit before asynchronously streaming bounded bodies, including bounding any
+upstream queue. Once started, blocking work cannot be stopped by cancelling its
+awaiter; runtime shutdown may wait for it. Encoded size limits do not bound
+fully decoded memory or CPU. A permit per whole batch does not bound Rayon batch
+memory; consumers need separate batch controls.

@@ -1,6 +1,5 @@
 use crate::keys::resolve_key_input;
 use crate::output::JsonVerifyOutput;
-use std::fs;
 use std::path::Path;
 use stegoeggo::{verify_legal_notice, Error, ProtectionLevel, StegoPayload, VerificationStatus};
 
@@ -66,12 +65,18 @@ fn run_report(
         if verbose {
             eprintln!("Verifying explicit output file");
         }
-        fs::read(output_path)?
+        crate::bounded_read::read_image(
+            output_path,
+            &stegoeggo::resource_limits::ResourceLimits::default(),
+        )?
     } else {
         if verbose {
             eprintln!("Verifying input file");
         }
-        fs::read(input_path)?
+        crate::bounded_read::read_image(
+            input_path,
+            &stegoeggo::resource_limits::ResourceLimits::default(),
+        )?
     };
 
     let mac_key = resolve_optional_key(key)?;
@@ -91,8 +96,26 @@ fn run_report(
             ai_constraints: notice.ai_constraints().map(String::from),
             stego_status: format!("{:?}", notice.stego_status()),
             evidence_strength: notice.evidence_strength().to_string(),
+            has_notice: notice.has_notice(),
+            dmi: notice.dmi().map(|v| v.as_str().to_string()),
+            canonical_dmi: notice.canonical_dmi().map(|v| v.as_str().to_string()),
+            legacy_dmi: notice.legacy_dmi().map(|v| v.as_str().to_string()),
+            dmi_conflict: notice.has_dmi_conflict(),
+            tdm_reserved: notice.tdm_reserved(),
+            creator: notice.creator().map(String::from),
+            contact: notice.contact().map(String::from),
+            usage_terms: notice.usage_terms().map(String::from),
+            credit_line: notice.credit_line().map(String::from),
+            copyright_owner: notice.copyright_owner().map(String::from),
+            licensor_name: notice.licensor_name().map(String::from),
+            licensor_email: notice.licensor_email().map(String::from),
+            licensor_url: notice.licensor_url().map(String::from),
+            metadata_date: notice.metadata_date().map(String::from),
+            notice_applied_at: notice.notice_applied_at().map(String::from),
+            protection_seed: notice.protection_seed(),
+            authenticated: notice.authenticated(),
         };
-        println!("{}", serde_json::to_string_pretty(&json_output)?);
+        crate::output::emit_json(&json_output)?;
     } else {
         println!(
             "Rights notice: {}",
