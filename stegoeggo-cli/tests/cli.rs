@@ -2901,7 +2901,7 @@ fn parallel_batch_matches_sequential_batch() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "signatures"))]
 #[test]
 fn keygen_refuses_to_follow_a_symlinked_public_key() {
     let temp = tempfile::tempdir().unwrap();
@@ -2931,6 +2931,7 @@ fn keygen_refuses_to_follow_a_symlinked_public_key() {
     );
 }
 
+#[cfg(feature = "signatures")]
 #[test]
 fn keygen_does_not_orphan_a_private_key_when_the_public_key_write_fails() {
     let temp = tempfile::tempdir().unwrap();
@@ -2968,4 +2969,12 @@ fn keygen_does_not_orphan_a_private_key_when_the_public_key_write_fails() {
         String::from_utf8_lossy(&retry.stderr)
     );
     assert!(key_dir.join("key_public.pem").exists());
+}
+
+#[cfg(not(feature = "signatures"))]
+#[test]
+fn keygen_is_unavailable_without_signatures() {
+    let output = Command::new(cli_bin()).arg("keygen").output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"));
 }

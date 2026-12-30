@@ -149,6 +149,8 @@
 //! `spawn_blocking` closure:
 //!
 //! ```no_run
+//! # #[cfg(feature = "async")]
+//! # {
 //! use stegoeggo::{process_request_bytes_async, ProtectionRequest, RightsNotice, RightsPolicy};
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -161,6 +163,7 @@
 //! let protected = process_request_bytes_async(img_bytes, request).await?;
 //! # Ok(())
 //! # }
+//! # }
 //! ```
 //!
 //! # Parallel Batch Processing
@@ -169,6 +172,8 @@
 //! request. Output order matches input order:
 //!
 //! ```no_run
+//! # #[cfg(feature = "parallel")]
+//! # {
 //! use stegoeggo::{process_request_bytes_parallel, ProtectionRequest, RightsNotice, RightsPolicy};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -180,6 +185,7 @@
 //! .with_seed(42);
 //! let results = process_request_bytes_parallel(&images, &request)?;
 //! # Ok(())
+//! # }
 //! # }
 //! ```
 //!
@@ -987,6 +993,32 @@ pub fn process_image_bytes_with_warnings(
     Ok((bytes, warnings))
 }
 
+#[inline]
+fn execute_request_bytes(
+    img_bytes: &[u8],
+    request: &ProtectionRequest,
+) -> Result<(
+    ResolvedProtectionPlan,
+    pipeline::PipelineResult,
+    crate::resource_limits::OperationObserver,
+)> {
+    request
+        .resource_limits()
+        .cloned()
+        .unwrap_or_default()
+        .check_input_size(img_bytes.len())?;
+    let input_format = ImageOutputFormat::from_magic_bytes(img_bytes)
+        .ok_or_else(|| Error::InvalidFormat("Unrecognized image format".to_string()))?;
+    let plan = resolve_request(request, input_format)?;
+    if let Some(meta) = plan.legal_metadata() {
+        meta.validate()?;
+    }
+    let mut budget =
+        crate::resource_limits::OperationObserver::new(plan.resource_limits(), img_bytes.len());
+    let result = pipeline::process_plan_bytes(img_bytes, &plan, &mut budget)?;
+    Ok((plan, result, budget))
+}
+
 /// Process image bytes using a [`ProtectionRequest`].
 ///
 /// This is the canonical request-based API. It resolves the request into
@@ -998,23 +1030,8 @@ pub fn process_image_bytes_with_warnings(
 /// Returns [`Error::InvalidFormat`] if the image format cannot be determined.
 /// Returns config errors if the request contains invalid combinations.
 pub fn process_request_bytes(img_bytes: &[u8], request: &ProtectionRequest) -> Result<Vec<u8>> {
-    request
-        .resource_limits()
-        .cloned()
-        .unwrap_or_default()
-        .check_input_size(img_bytes.len())?;
-    let input_format = ImageOutputFormat::from_magic_bytes(img_bytes)
-        .ok_or_else(|| Error::InvalidFormat("Unrecognized image format".to_string()))?;
-
-    let plan = resolve_request(request, input_format)?;
-
-    if let Some(meta) = plan.legal_metadata() {
-        meta.validate()?;
-    }
-
-    let mut budget =
-        crate::resource_limits::OperationObserver::new(plan.resource_limits(), img_bytes.len());
-    pipeline::process_plan_bytes(img_bytes, &plan, &mut budget).map(|r| r.bytes)
+    let (_, result, _) = execute_request_bytes(img_bytes, request)?;
+    Ok(result.bytes)
 }
 
 /// Process image bytes using a [`ProtectionRequest`], returning warnings.
@@ -1025,25 +1042,8 @@ pub fn process_request_bytes_with_warnings(
     img_bytes: &[u8],
     request: &ProtectionRequest,
 ) -> Result<(Vec<u8>, Vec<ProtectionWarning>)> {
-    request
-        .resource_limits()
-        .cloned()
-        .unwrap_or_default()
-        .check_input_size(img_bytes.len())?;
-    let input_format = ImageOutputFormat::from_magic_bytes(img_bytes)
-        .ok_or_else(|| Error::InvalidFormat("Unrecognized image format".to_string()))?;
-
-    let plan = resolve_request(request, input_format)?;
-
-    if let Some(meta) = plan.legal_metadata() {
-        meta.validate()?;
-    }
-
+    let (plan, pipeline_result, _) = execute_request_bytes(img_bytes, request)?;
     let mut all_warnings = plan.warnings().to_vec();
-
-    let mut budget =
-        crate::resource_limits::OperationObserver::new(plan.resource_limits(), img_bytes.len());
-    let pipeline_result = pipeline::process_plan_bytes(img_bytes, &plan, &mut budget)?;
 
     if let Some(ref summary) = pipeline_result.embed_summary {
         let runtime = pipeline::warnings_from_embed_outcome(summary);
@@ -1066,28 +1066,11 @@ pub fn process_request_bytes_with_report(
     img_bytes: &[u8],
     request: &ProtectionRequest,
 ) -> Result<(Vec<u8>, ExecutionReport)> {
-    request
-        .resource_limits()
-        .cloned()
-        .unwrap_or_default()
-        .check_input_size(img_bytes.len())?;
-    let input_format = ImageOutputFormat::from_magic_bytes(img_bytes)
-        .ok_or_else(|| Error::InvalidFormat("Unrecognized image format".to_string()))?;
-
-    let plan = resolve_request(request, input_format)?;
-
-    if let Some(meta) = plan.legal_metadata() {
-        meta.validate()?;
-    }
-
+    let (plan, pipeline_result, mut budget) = execute_request_bytes(img_bytes, request)?;
     let mut warnings = plan.warnings().to_vec();
     let output_format = plan.output_format();
-    let format_transcoded = input_format != output_format;
+    let format_transcoded = plan.input_format() != output_format;
 
-    let mut budget =
-        crate::resource_limits::OperationObserver::new(plan.resource_limits(), img_bytes.len());
-
-    let pipeline_result = pipeline::process_plan_bytes(img_bytes, &plan, &mut budget)?;
     let result = pipeline_result.bytes;
 
     let stego_attempted = plan.channels().has_stego();

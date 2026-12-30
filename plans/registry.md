@@ -29,18 +29,51 @@ predecessor history, indexed by the roadmaps below.
 | container-correctness | closed | `plans/subsystems/container-correctness-roadmap.md` | all milestones closed | none |
 | stego-carrier | closed | `plans/subsystems/stego-carrier-roadmap.md` | all milestones closed | none |
 | verification-conformance | closed | `plans/subsystems/verification-conformance-roadmap.md` | all milestones closed | none |
-| api-cli-contract | closed | `plans/subsystems/api-cli-contract-roadmap.md` | all milestones closed | none |
+| api-cli-contract | closed | `plans/subsystems/api-cli-contract-roadmap.md` | original M1–M6 and M007–M011 closed | candidate SHA `57c39be`; required Check, binding, release-drift, and Assurance workflows passed |
 | release-distribution | active | `plans/subsystems/release-distribution-roadmap.md` | M004 0.4.3 release ready; M001 blocked pending public B; M002 conditionally closed; M003 closed | M004 is the ordinary stable B handoff intended to supply both M001 and M002 live evidence |
 | language-bindings | active | `plans/subsystems/language-bindings-roadmap.md` | M001–M010 complete; M011 closed | All five Python wheel builds and smokes plus sdist build/install smoke passed in artifact run 44565805002; PR #4 remains open/unmerged to land macos-15 runner correction; independent of root-workspace M006 |
 | stego-library-evolution | active | `plans/subsystems/stego-library-evolution-roadmap.md` | M001–M005 and M008 closed; M006 blocked; M007 proposed | M006 waits only for ADR-0007 acceptance |
-| maintenance-quality | active | `plans/subsystems/maintenance-quality-roadmap.md` | M001, M003–M006 closed; M002 proposed optional polish | M006 required `.github/workflows/ci.yml` Check passed on candidate SHA `7f5f6a1`; M002 remains optional behind maintainer CI-placement decision |
+| maintenance-quality | active | `plans/subsystems/maintenance-quality-roadmap.md` | M001, M003–M007 closed; M002 proposed optional polish | M007 Assurance passed on `57c39be`; M002 and required-gate promotion remain separate maintainer decisions |
 
-## Dependency-ready implementation plans
+## Implementation plans and conditional closures
 
 | Subsystem | Milestone | Status | Plan | Notes |
 |---|---|---|---|---|
 | release-distribution | M002 Eggpack producer adoption and second-consumer qualification | conditionally closed | `plans/implementation/release-distribution/002-eggpack-producer-adoption-and-second-consumer-qualification.md` | cutover landed at `3b96fae` (Eggpack pin `56ed7e7`); live B > 0.4.2 evidence remains outstanding, shared with M001 |
 | release-distribution | M004 0.4.3 release and planning reconciliation | ready | `plans/implementation/release-distribution/004-0.4.3-release-and-planning-reconciliation.md` | ordinary stable release; produces first live Eggpack B and public 0.4.2→0.4.3 updater evidence |
+| api-cli-contract | M007 batch input preservation | closed | `plans/implementation/api-cli-contract/007-batch-input-preservation.md` | review finding 1; local reproduction and preservation tests pass; candidate Check/binding/Assurance passed on `57c39be` |
+| api-cli-contract | M008 bounded CLI file reads | closed | `plans/implementation/api-cli-contract/008-bounded-cli-file-reads.md` | review finding 2; bounded-reader and oversize tests pass; candidate Check/binding/Assurance passed on `57c39be` |
+| api-cli-contract | M009 CLI JSON contract | closed | `plans/implementation/api-cli-contract/009-cli-json-contract.md` | review findings 3–4; stream hygiene and additive inspection facts pass locally; candidate Check/binding/Assurance passed on `57c39be` |
+| api-cli-contract | M010 bounded async consumer integration | closed | `plans/implementation/api-cli-contract/010-bounded-async-integration.md` | review finding 6; consumer-owned bound and cancellation tests pass; candidate Check/binding/Assurance passed on `57c39be` |
+| maintenance-quality | M007 configuration assurance | closed | `plans/implementation/maintenance-quality/007-configuration-assurance.md` | review finding 5; local matrix and candidate Assurance run `52260192960` passed on `57c39be` |
+
+## Orchestration follow-up
+
+| Subsystem | Milestone | Status | Plan | Dependencies |
+|---|---|---|---|---|
+| api-cli-contract | M011 canonical processing orchestration | closed | `plans/implementation/api-cli-contract/011-canonical-processing-orchestration.md` | review finding 7; projection equivalence passes; inline executor benchmark is 6.5% faster than baseline; candidate Check/binding/Assurance passed on `57c39be` |
+
+## Repository-review follow-up coverage
+
+Source-reviewed baseline: `a0c349707aacbad291e523f6b565a65b068df8e6`.
+Implementation is present; closure is conditional on the named evidence in the milestone records.
+All seven review findings are accounted for:
+
+| Finding | Plan ownership | Planning disposition |
+|---|---|---|
+| 1. Batch output can overwrite another input | API/CLI M007 | corrective; complete input/destination identity preflight |
+| 2. CLI buffers before input-size limits | API/CLI M008 | corrective; image and manifest reads bounded at ingestion |
+| 3. JSON plus verbose contaminates stdout | API/CLI M009 | corrective; one JSON document, diagnostics on stderr |
+| 4. Inspection JSON omits policy information | API/CLI M009 | additive schema-v1 fields; preserve existing compatibility projection |
+| 5. Required CI is narrower than supported configurations | Maintenance Quality M007 | improve non-blocking configuration evidence; gate promotion remains a separate maintainer decision |
+| 6. Async wrappers do not impose aggregate admission limits | API/CLI M010 | existing consumer-owned boundary preserved; tested admission/cancellation recipe |
+| 7. Overlapping processing entry points repeat setup | API/CLI M011 | private orchestration implementation; closure depends on corrective evidence; byte/pixel split retained |
+
+Implementation followed the planned order: API/CLI M007 → M008 → M009; M010
+and Maintenance Quality M007 had no hard dependencies. All six plans are closed
+with candidate-specific CI evidence.
+Existing maintenance M002 drift linting and all prior closure records retain their
+independent disposition. No publication or required-CI expansion is authorized.
 
 ## Active closure work
 
@@ -62,5 +95,35 @@ No active closure work.
 - Language Bindings M010: `plans/closure/language-bindings/010-status.md`.
 - Language Bindings M011: `plans/closure/language-bindings/011-status.md`; five-target Python wheel and smoke qualification passed in run 44565805002.
 - Release Distribution M003: `plans/closure/release-distribution/003-status.md`.
+- API/CLI Contract M007–M011: `plans/closure/api-cli-contract/007-status.md`–`011-status.md`; candidate Check, bindings, release drift, and Assurance passed at `57c39be`.
+- Maintenance Quality M007: `plans/closure/maintenance-quality/007-status.md`; candidate Assurance matrix passed at `57c39be`.
 
 Older closure evidence remains in `plans/closure/`, subsystem roadmaps, and flat predecessor status records.
+
+## Current implementation evidence
+
+- Candidate implementation is based on
+  `a0c349707aacbad291e523f6b565a65b068df8e6`. The final
+  `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
+  ./scripts/check.sh` passed after the projection executor inlining correction.
+  Candidate-specific required Check, binding, release-drift, and Assurance workflows passed on `57c39bec84107696bb517eda52d8d754abe3695e` (PR #5, still draft).
+- Combined CLI output-contract and bounded-input integration suites passed (16
+  and 3 tests respectively). Async example: 3 tests; async integration: 6 tests;
+  executable example passed on a WebP fixture.
+- Binding checks: C Rust 27 tests and native C 174 checks plus C++ header syntax;
+  Node Rust 56, package 65, typecheck and smoke; Python Rust 2 and packaged wheel
+  77 passed, 1 skipped. Full platform/release qualification remains outstanding.
+- A paired 30-second Criterion comparison on the baseline and corrected candidate
+  measured `metadata_only_request/png/256` at 5.5532 µs and 5.3985 µs median
+  (`-6.5432%`, `p < 0.05`; 50 samples per run). This required inlining the shared
+  private executor after an initial paired run exposed a statistically significant
+  regression. Commands and environment are recorded in M011's closure record.
+- Initial minimal-feature tests exposed two baseline seed-discovery assertions;
+  baseline reproduced both failures. The assertions now distinguish the production
+  and `test-seeds` configurations. Optional-API doctests, including the async module’s parallel example, are now
+  feature-gated. Targeted crop tests and minimal/async/async+parallel doctests pass; the full isolated
+  matrix passed after those corrections (the async suite and corrected doctests
+  ran separately). The CLI minimal row also exposed a keygen test requiring its
+  signatures feature; the feature-specific tests were gated and the disabled
+  behavior was asserted, after which the CLI minimal row passed. Original logs are under `/workspace/config-logs` and new
+  row results under `/workspace/config-final` (environment-local, not durable).

@@ -36,7 +36,9 @@ Hidden markers are optional and best effort:
 - JPEG output uses DCT-domain embedding. Some unsupported JPEG structures may
   receive only a seed hint rather than a full marker.
 - Tiled mode repeats the payload in image tiles. It can improve recovery after
-  some crops, but it does not guarantee recovery.
+  some crops, but it does not guarantee recovery. The application verifier also
+  needs to discover the embedding seed; a crop can remove both its metadata and
+  pixel seed hint. The test-only fallback seed search is not enabled in normal builds.
 
 ## Transformations
 

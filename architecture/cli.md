@@ -200,7 +200,9 @@ rejected as a configuration error (exit 2) rather than attempted.
   directory; duplicate stems receive `_protected_N` suffixes.
 - `--output` is read as a directory when the path has no extension or already
   exists as a directory, and as a file otherwise. A batch run requires a
-  directory `--output` and rejects a file-valued one.
+  directory `--output` and rejects a file-valued one. Before writing,
+  batch output paths are checked against all selected input identities. A collision
+  returns a configuration error without writing batch outputs.
 - Input format is detected from magic bytes. `--format` overrides it; otherwise
   the input format is preserved. Batch workers read their own input, so peak
   memory is bounded by the worker count rather than the total input size.
@@ -253,3 +255,21 @@ checksum handling, and installer fallback rules are documented in
 [`docs/installation.md`](../docs/installation.md) and
 [`RELEASING.md`](../RELEASING.md); they are not part of the image-processing
 command router.
+
+## JSON projection
+
+Protect, inspect, and verify preserve schema version 1 compatibility fields.
+Verbose progress goes to stderr in JSON mode. Protection dry runs return a
+`plans` array, while runtime errors are reported as a JSON error document.
+Inspection adds notice presence, policy values and conflicts, rights details,
+and authentication state from the existing notice projection. Missing values
+are null. The status is the command result, not proof of ownership.
+
+## Bounded file ingestion
+
+Protection, inspection, verification and detached-manifest verification read image
+files through a bounded reader using the operation resource limit. Manifest JSON
+reads use the separate detached-manifest byte limit. The reader consumes at most
+one byte beyond the limit before returning an error. The image bound does not
+represent a limit on decoded memory or aggregate worker memory. Key files and
+updater artifacts follow their own contracts.

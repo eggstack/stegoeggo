@@ -71,7 +71,7 @@ quick-xml = { version = "0.41.0", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
-tokio = { version = "1", features = ["macros"] }
+tokio = { version = "1", features = ["macros", "sync"] }
 tempfile = "3"
 
 [[test]]
@@ -115,3 +115,8 @@ strip = "symbols"
 codegen-units = 1
 panic = "abort"
 opt-level = "s"
+
+[[example]]
+name = "bounded_async_integration"
+path = "examples/bounded_async_integration.rs"
+required-features = ["async"]

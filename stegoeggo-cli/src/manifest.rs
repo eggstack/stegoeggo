@@ -177,8 +177,8 @@ pub(crate) fn handle_sign(
     let signing_key =
         signing_result.map_err(|e| config_err(format!("Invalid signing key: {}", e)))?;
 
-    let manifest_bytes = fs::read(manifest_path)?;
     let limits = ResourceLimits::default();
+    let manifest_bytes = crate::bounded_read::read_manifest(manifest_path, &limits)?;
     let mut manifest = DetachedManifest::from_json_with_limits(&manifest_bytes, &limits)
         .map_err(|e| config_err(format!("Manifest parsing failed: {}", e)))?;
 
@@ -216,8 +216,8 @@ pub(crate) fn handle_sign(
 
 #[cfg(feature = "signatures")]
 pub(crate) fn handle_verify_manifest(
-    manifest_path: &PathBuf,
-    image_path: &PathBuf,
+    manifest_path: &Path,
+    image_path: &Path,
     key_path: &Option<PathBuf>,
     payload_key: Option<String>,
     json_output: bool,
@@ -229,12 +229,12 @@ pub(crate) fn handle_verify_manifest(
     use stegoeggo::resource_limits::ResourceLimits;
     use stegoeggo::signing::VerifyingKey;
 
-    let manifest_bytes = fs::read(manifest_path)?;
     let limits = ResourceLimits::default();
+    let manifest_bytes = crate::bounded_read::read_manifest(manifest_path, &limits)?;
     let manifest = DetachedManifest::from_json_with_limits(&manifest_bytes, &limits)
         .map_err(|e| config_err(format!("Manifest parsing failed: {}", e)))?;
 
-    let image_bytes = fs::read(image_path)?;
+    let image_bytes = crate::bounded_read::read_image(image_path, &limits)?;
 
     let caller_keys: Vec<stegoeggo::detached::TrustedVerifyingKey> = if let Some(ref key_file) =
         key_path

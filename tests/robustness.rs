@@ -862,7 +862,7 @@ mod tiled_crop {
     use super::*;
 
     #[test]
-    fn tiled_stego_survives_aligned_crop() {
+    fn tiled_aligned_crop_seed_discovery_respects_feature() {
         let img = create_test_image(256, 256);
         let seed = 42u64;
         let ctx = ProtectionContext::new(0.5, seed)
@@ -880,13 +880,17 @@ mod tiled_crop {
         let result = verify_image_bytes(&cropped_bytes, &[]);
         assert_eq!(
             result,
-            VerificationStatus::Verified,
-            "Tiled stego survives aligned crop (64px offset matches tile boundary)"
+            if cfg!(feature = "test-seeds") {
+                VerificationStatus::Verified
+            } else {
+                VerificationStatus::NotFound
+            },
+            "Aligned crop verification follows available seed discovery"
         );
     }
 
     #[test]
-    fn tiled_stego_survives_misaligned_crop() {
+    fn tiled_misaligned_crop_seed_discovery_respects_feature() {
         let img = create_test_image(256, 256);
         let seed = 42u64;
         let ctx = ProtectionContext::new(0.5, seed)
@@ -909,8 +913,12 @@ mod tiled_crop {
         let result = verify_image_bytes(&cropped_bytes, &[]);
         assert_eq!(
             result,
-            VerificationStatus::Verified,
-            "Tiled stego survives misaligned crop (32px half-tile offset, 96×96 window contains tile (1,0))"
+            if cfg!(feature = "test-seeds") {
+                VerificationStatus::Verified
+            } else {
+                VerificationStatus::NotFound
+            },
+            "Misaligned crop verification follows available seed discovery"
         );
     }
 

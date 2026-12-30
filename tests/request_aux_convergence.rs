@@ -5,9 +5,9 @@ use std::time::Duration;
 use stegoeggo::{
     process_image_bytes, process_image_bytes_with_warnings, process_request_bytes,
     process_request_bytes_with_report, process_request_bytes_with_warnings, AuthenticationMode,
-    DmiValue, HiddenMarkerMode, LegalMetadata, ProtectionChannels, ProtectionContext,
-    ProtectionLevel, ProtectionRequest, ProtectionWarning, ResourceLimits, RightsNotice,
-    RightsPolicy,
+    DmiValue, HiddenMarkerMode, ImageOutputFormat, LegalMetadata, ProtectionChannels,
+    ProtectionContext, ProtectionLevel, ProtectionRequest, ProtectionWarning, ResourceLimits,
+    RightsNotice, RightsPolicy,
 };
 
 const TS: &str = "2025-01-01T00:00:00Z";
@@ -164,6 +164,52 @@ fn sync_variants_agree_webp() {
     sync_variants_equal(&input, &best_effort_request());
     sync_variants_equal(&input, &tiled_request());
     sync_variants_equal(&input, &authenticated_request());
+}
+
+#[test]
+fn sync_variants_agree_across_output_formats_and_degradation() {
+    let inputs = [png_bytes(64), jpeg_bytes(128), webp_bytes(64)];
+    let formats = [
+        ImageOutputFormat::Png,
+        ImageOutputFormat::Jpeg,
+        ImageOutputFormat::WebP,
+    ];
+    for input in &inputs {
+        for format in formats {
+            sync_variants_equal(input, &metadata_only_request().with_output_format(format));
+            sync_variants_equal(input, &best_effort_request().with_output_format(format));
+        }
+    }
+    sync_variants_equal(&png_bytes(8), &best_effort_request());
+}
+
+#[test]
+fn validation_error_precedence_is_identical_across_projections() {
+    let request = ProtectionRequest::new(
+        notice_with_seed(42),
+        RightsPolicy::Allowed,
+        ProtectionChannels::authenticated(),
+    )
+    .with_resource_limits(ResourceLimits::builder().max_input_bytes(1).build());
+    let input = b"not an image";
+    let plain = process_request_bytes(input, &request).unwrap_err();
+    let warnings = process_request_bytes_with_warnings(input, &request).unwrap_err();
+    let report = process_request_bytes_with_report(input, &request).unwrap_err();
+    assert!(matches!(plain, stegoeggo::Error::InputTooLarge { .. }));
+    assert_eq!(plain.to_string(), warnings.to_string());
+    assert_eq!(plain.to_string(), report.to_string());
+
+    let request = ProtectionRequest::new(
+        notice_with_seed(42),
+        RightsPolicy::Allowed,
+        ProtectionChannels::authenticated(),
+    );
+    let plain = process_request_bytes(input, &request).unwrap_err();
+    let warnings = process_request_bytes_with_warnings(input, &request).unwrap_err();
+    let report = process_request_bytes_with_report(input, &request).unwrap_err();
+    assert!(matches!(plain, stegoeggo::Error::InvalidFormat(_)));
+    assert_eq!(plain.to_string(), warnings.to_string());
+    assert_eq!(plain.to_string(), report.to_string());
 }
 
 #[test]
