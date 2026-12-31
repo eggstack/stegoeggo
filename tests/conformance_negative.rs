@@ -1,8 +1,3 @@
-//! Negative conformance coverage tests for Plan 031 Phase 5.
-//!
-//! These tests prove that the conformance harness rejects invalid manifests
-//! and fixture configurations.
-
 use std::fs;
 use std::path::Path;
 

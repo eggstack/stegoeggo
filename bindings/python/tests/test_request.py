@@ -32,6 +32,7 @@ def test_rights_notice_builder_chain():
         .with_metadata_date("2026-01-01T00:00:00Z")
         .with_notice_applied_at("2026-01-01T00:00:00Z")
         .with_dmi(stegoeggo.DmiValue.ProhibitedAiMlTraining)
+        .with_seed(99)
     )
     assert notice.copyright_holder == "Example Corp"
     assert notice.contact_email == "legal@example.com"
@@ -49,6 +50,7 @@ def test_rights_notice_builder_chain():
     assert notice.metadata_date == "2026-01-01T00:00:00Z"
     assert notice.notice_applied_at == "2026-01-01T00:00:00Z"
     assert notice.dmi == stegoeggo.DmiValue.ProhibitedAiMlTraining
+    assert notice.seed == 99
     assert notice.has_legal_content is True
     assert "copyright_holder" in repr(notice)
 
@@ -115,6 +117,42 @@ def test_protection_request_builder_chain():
     assert request.has_mac_key is True
 
 
+def test_authentication_mode_has_usable_none_alias():
+    assert stegoeggo.AuthenticationMode.None_.name == "NONE"
+    assert stegoeggo.AuthenticationMode.Hmac.name == "HMAC"
+
+
+def test_protection_request_channel_builders_preserve_other_fields():
+    notice = stegoeggo.RightsNotice().with_copyright_holder("Acme")
+    base = (
+        stegoeggo.ProtectionRequest.metadata_only(
+            notice, stegoeggo.RightsPolicy.ProhibitedAiMlTraining,
+        )
+        .with_seed(11)
+        .with_intensity(0.7)
+        .with_timestamp_override("2026-01-01T00:00:00Z")
+        .with_mac_key(b"secret-key")
+    )
+    assert base.rights_metadata_enabled is True
+    assert base.hidden_marker_mode == stegoeggo.HiddenMarkerMode.disabled()
+    assert base.authentication_mode.name == "NONE"
+    assert base.timestamp_override == "2026-01-01T00:00:00Z"
+
+    tiled = base.with_hidden_marker_mode(stegoeggo.HiddenMarkerMode.tiled(128))
+    assert tiled.hidden_marker_mode == stegoeggo.HiddenMarkerMode.tiled(128)
+    assert tiled.hidden_marker_mode.tile_size == 128
+    assert tiled.seed == 11
+    assert tiled.intensity == pytest.approx(0.7)
+    assert tiled.has_mac_key is True
+    assert tiled.timestamp_override == "2026-01-01T00:00:00Z"
+
+    hmac = tiled.with_authentication(stegoeggo.AuthenticationMode.Hmac)
+    assert hmac.authentication_mode == stegoeggo.AuthenticationMode.Hmac
+    assert hmac.hidden_marker_mode == stegoeggo.HiddenMarkerMode.tiled(128)
+    assert hmac.seed == 11
+    assert hmac.timestamp_override == "2026-01-01T00:00:00Z"
+
+
 def test_protection_request_repr_does_not_leak_mac_key():
     notice = stegoeggo.RightsNotice().with_copyright_holder("Acme")
     request = stegoeggo.ProtectionRequest.metadata_only(
@@ -136,11 +174,7 @@ def test_resource_limits_builder():
 
 
 def test_resource_limits_builder_is_single_use():
-    """The canonical builder consumes itself; reuse must be a ValueError, not a panic.
-
-    A ``PanicException`` derives from ``PyBaseException``, so it escapes
-    ``except Exception``; the binding must raise a normal ``ValueError``.
-    """
+    """Reusing a consumed builder must raise ``ValueError``, not a panic."""
     builder = stegoeggo.ResourceLimits.builder()
     first = builder.build()
     assert isinstance(first, stegoeggo.ResourceLimits)

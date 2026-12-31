@@ -161,6 +161,7 @@ test('verify reports an unprotected image', async () => {
   const report = await verify(fixture('canonical_independent.png'))
   assert.equal(report.rights.found, false)
   assert.equal(report.hiddenMarker.status, VerificationStatus.NotFound)
+  assert.equal(report.hiddenMarker.source, 'unavailable')
   assert.equal(report.status, VerificationStatus.NotFound)
   assert.equal(report.evidenceStrength, EvidenceStrength.NoNoticeFound)
   assert.equal(report.hasErrors, false)
@@ -181,6 +182,20 @@ test('verify reports a metadata-only image', async () => {
   assert.deepEqual(report.rights.channels, ['pngXmp', 'pngText'])
   assert.equal(report.rights.dmi, 2)
   assert.equal(report.rights.creator, null)
+})
+
+test('verify reports distinct rights and license URLs from PNG text metadata', async () => {
+  const notice = new RightsNotice()
+    .withCopyrightHolder('Parity Co')
+    .withLicenseUrl('https://acme.example/license')
+    .withWebStatementOfRights('https://acme.example/rights')
+  const request = ProtectionRequest.metadataOnly(notice, RightsPolicy.ProhibitedAiMlTraining)
+    .withSeed(4242n)
+    .withTimestampOverride('2026-03-03T03:03:03Z')
+  const out = await protect(fixture('canonical_independent.png'), request)
+  const report = await verify(out)
+  assert.equal(report.rights.rightsUrl, 'https://acme.example/rights')
+  assert.equal(report.rights.licenseUrl, 'https://acme.example/license')
 })
 
 test('verify with the correct HMAC key authenticates', async () => {

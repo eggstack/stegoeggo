@@ -1,15 +1,4 @@
-"""Cross-language parity tests.
-
-These tests verify that:
-
-1. The Python binding can read back output produced by the Rust CLI/library
-   through the canonical verify path.
-
-2. Bytes produced by the Python binding (with deterministic seed + timestamp)
-   can be re-verified by the Rust CLI's `verify` command.
-
-The tests are deliberately small and use the conformance fixtures.
-"""
+"""Cross-language parity tests against the Rust CLI and library using canonical fixtures."""
 
 import hashlib
 import json
@@ -75,11 +64,11 @@ def test_rust_cli_round_trip(tmp_path):
     out_path.write_bytes(out)
 
     result = subprocess.run(
-        ["stegoeggo", "verify", str(out_path), "-o", str(tmp_path / "verify_out")],
+        ["stegoeggo", "verify", str(out_path)],
         capture_output=True,
         text=True,
     )
-    assert result.returncode in (0, 3), (result.stdout, result.stderr)
+    assert result.returncode == 0, (result.stdout, result.stderr)
 
 
 def test_deterministic_output_across_python_invocations():

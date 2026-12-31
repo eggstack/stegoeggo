@@ -1,42 +1,4 @@
-//! Still-lossless WebP encoded-byte carrier (feature `webp`, off by default).
-//!
-//! Convenience facade that decodes a still VP8L file to RGBA, embeds or
-//! extracts through the existing LSB pixel carrier, and re-encodes
-//! losslessly with [`WebPEncoder::new_lossless`]. Permutation,
-//! slot-mapping, framing, and tiling logic are reused from
-//! [`crate::lsb`]; nothing is forked here.
-//!
-//! Only still lossless WebP is accepted. Lossy VP8 and animated images
-//! are rejected with a structured [`StegoError::UnsupportedWebP`]
-//! classification, never silently transcoded into the lossless carrier.
-//! Every operation takes a [`CarrierLimits`] that bounds input bytes,
-//! decoded dimensions, framed sizes, and tiled-search extent before any
-//! large allocation.
-//!
-//! Output is a newly encoded lossless carrier. Unrelated container
-//! metadata (ICC, EXIF, XMP) is not preserved and no preservation is
-//! claimed. Rights metadata rendering stays with the parent crate; its
-//! byte paths never switch to this facade implicitly.
-//!
-//! # Examples
-//!
-//! ```rust,no_run
-//! use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage};
-//! use stegoeggo_stego::lsb::LsbConfig;
-//! use stegoeggo_stego::{webp, CarrierLimits};
-//!
-//! let image = RgbaImage::from_pixel(128, 128, Rgba([120, 130, 140, 255]));
-//! let mut encoded = Vec::new();
-//! image::codecs::webp::WebPEncoder::new_lossless(&mut encoded)
-//!     .write_image(image.as_raw(), 128, 128, ExtendedColorType::Rgba8)
-//!     .unwrap();
-//! let limits = CarrierLimits::default();
-//! let report = webp::embed(&encoded, b"payload", &LsbConfig::new(42), &limits).unwrap();
-//! assert!(report.embedded);
-//! let recovered = webp::extract(&report.output, b"payload".len(), &LsbConfig::new(42), &limits)
-//!     .unwrap();
-//! assert_eq!(&recovered, b"payload");
-//! ```
+//! Still-lossless WebP carrier (feature `webp`) via LSB; rejects lossy/animated input and preserves no container metadata.
 
 use std::io::Cursor;
 
@@ -292,17 +254,6 @@ fn finish(report: EmbedReport<RgbaImage>) -> Result<EmbedReport, StegoError> {
 }
 
 /// Probe whether WebP bytes are a still lossless image usable by this facade.
-///
-/// Bounds input bytes and declared dimensions before classification.
-/// Lossy VP8 and animated inputs are classified, never transcoded.
-///
-/// # Errors
-///
-/// Returns [`StegoError::MalformedInput`] for non-WebP, truncated, or
-/// structurally invalid input, [`StegoError::UnsupportedWebP`] for
-/// well-formed lossy/animated/lossless-less input, and
-/// [`StegoError::ResourceLimitExceeded`] when input or declared
-/// dimensions exceed `limits`.
 pub fn probe_support(webp_bytes: &[u8], limits: &CarrierLimits) -> Result<WebpSupport, StegoError> {
     probe_still(webp_bytes, limits)
 }
@@ -318,16 +269,7 @@ pub fn capacity(
     lsb::capacity(&image, payload_len, config)
 }
 
-/// Embed raw bytes when the payload length is known to the extractor.
-///
-/// Decodes, embeds through the LSB carrier, and re-encodes losslessly.
-/// All-or-error: failures return [`StegoError`] with no partial output.
-///
-/// # Errors
-///
-/// Returns [`StegoError::EmptyCarrier`] for a zero-size image and
-/// [`StegoError::InsufficientCapacity`] when the payload does not fit,
-/// matching [`lsb::embed`] semantics on the decoded pixels.
+/// Decode, embed through the LSB carrier, and re-encode losslessly with no partial output on error.
 pub fn embed(
     webp_bytes: &[u8],
     payload: &[u8],
@@ -338,10 +280,7 @@ pub fn embed(
     finish(lsb::embed(&image, payload, config)?)
 }
 
-/// Extract raw bytes when the payload length is known.
-///
-/// Pass the `actual_redundancy` from the embed report in `config`; see
-/// [`lsb::extract`].
+/// Extract raw bytes when the payload length is known; see [`lsb::extract`].
 pub fn extract(
     webp_bytes: &[u8],
     payload_len: usize,
@@ -352,8 +291,7 @@ pub fn extract(
     lsb::extract(&image, payload_len, config)
 }
 
-/// Embed a self-describing framed payload; the report's `payload_bytes`
-/// includes frame overhead.
+/// Embed a self-describing framed payload; `payload_bytes` includes frame overhead.
 pub fn embed_framed(
     webp_bytes: &[u8],
     payload: &[u8],
@@ -364,15 +302,7 @@ pub fn embed_framed(
     embed(webp_bytes, &framed, config, limits)
 }
 
-/// Extract and validate a framed payload without caller-known length.
-///
-/// Validates the declared frame length against frame bounds and carrier
-/// capacity before full extraction, matching [`lsb::extract_framed`].
-///
-/// # Errors
-///
-/// Returns [`StegoError::InsufficientCapacity`] when the frame header or
-/// the declared frame does not fit the decoded carrier.
+/// Extract and validate a framed payload, checking the header and declared length against capacity first.
 pub fn extract_framed(
     webp_bytes: &[u8],
     config: &LsbConfig,
@@ -401,11 +331,7 @@ pub fn extract_framed(
     Ok(payload)
 }
 
-/// Embed raw bytes once per tile for crop resistance.
-///
-/// Each full `tile_size x tile_size` region embeds the full payload with
-/// redundancy 1; the tile grid itself is the redundancy. Delegates to
-/// [`lsb::embed_tiled`].
+/// Embed raw bytes once per tile for crop resistance, delegating to [`lsb::embed_tiled`].
 pub fn embed_tiled(
     webp_bytes: &[u8],
     payload: &[u8],
@@ -416,10 +342,7 @@ pub fn embed_tiled(
     finish(lsb::embed_tiled(&image, payload, tile)?)
 }
 
-/// Extract tiled raw bytes, searching at most `max_origins` crop origins.
-///
-/// `max_origins` is checked against `limits` before decoding. Prefer
-/// [`extract_tiled_framed`] for self-validating crop recovery.
+/// Extract tiled raw bytes searching at most `max_origins` crop origins.
 pub fn extract_tiled(
     webp_bytes: &[u8],
     payload_len: usize,
@@ -443,9 +366,7 @@ pub fn embed_tiled_framed(
     embed_tiled(webp_bytes, &framed, tile, limits)
 }
 
-/// Extract and validate a framed tiled payload without caller-known length.
-///
-/// `max_origins` is checked against `limits` before decoding.
+/// Extract and validate a framed tiled payload without a caller-known length.
 pub fn extract_tiled_framed(
     webp_bytes: &[u8],
     tile: &TileConfig,

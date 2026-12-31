@@ -449,9 +449,6 @@ impl super::RightsMetadataProtector {
         Self::build_xmp_packet(dmi, seed, &legal_props)
     }
 
-    /// Generates EXIF UserComment tag (0x9286) containing the DMI value.
-    /// EXIF UserComment is a common location for AI/ML opt-out markers.
-    /// Format: ASCII charset (8 bytes) + null-terminated text.
     pub(super) fn generate_exif_dmi(dmi: DmiValue) -> Vec<u8> {
         let comment = format!("DMI: {}", dmi.as_str());
         let mut data = Vec::new();
@@ -461,14 +458,6 @@ impl super::RightsMetadataProtector {
         data
     }
 
-    /// Generates IPTC-IIM (Information Interchange Model) data records containing DMI
-    /// and optionally the protection seed.
-    ///
-    /// Includes:
-    /// - Tag 5 (Object Name): protection seed for redundant recovery
-    /// - Tag 120 (Caption/Abstract): DMI value
-    ///
-    /// Returns the raw IPTC record bytes (without the Photoshop resource envelope).
     pub(super) fn generate_iptc_iim_dmi(dmi: DmiValue, seed: Option<u64>) -> Vec<u8> {
         let mut data = Vec::new();
 

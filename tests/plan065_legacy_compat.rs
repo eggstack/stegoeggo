@@ -1,27 +1,3 @@
-//! Plan 065 Phase 1 + 2 + 3 focused regression tests.
-//!
-//! These tests prove that the legacy compatibility adapter preserves the
-//! pre-Plan-061 `ProtectionContext` semantics:
-//!
-//! - Legacy `Light` defaults to `RightsPolicy::Unspecified` (NOT
-//!   `ProhibitedAllDataMining`).
-//! - Legacy `Light` produces a seed-only marker, not a full v3 payload
-//!   (i.e. no full LSB/DCT embed).
-//! - Explicit `DmiValue` from the legacy context overrides the level
-//!   default.
-//! - Explicit `stego_redundancy` is honored and reaches plan-driven
-//!   embedding unchanged.
-//! - Explicit `content_hash` reaches plan-driven v3 payload generation.
-//! - Explicit `timestamp_override` reaches the effective notice
-//!   timestamp.
-//! - Legal-claim injection respects the three-state
-//!   `None`/`Some(false)`/`Some(true)` contract:
-//!   - `None` + `LegalMetadata` present -> inject
-//!   - `Some(true)` -> inject
-//!   - `Some(false)` -> do not inject
-//! - `ProtectionPipeline::process` and `process_bytes` delegate to the
-//!   canonical request path (no independent level-based pipeline).
-
 use image::{ImageBuffer, Rgb, Rgba, RgbaImage};
 use stegoeggo::{
     process_image_bytes, verify_image_bytes_detailed, LegalMetadata, ProtectionContext,

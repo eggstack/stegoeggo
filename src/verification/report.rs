@@ -32,6 +32,8 @@ pub struct RightsVerification {
     creator: Option<String>,
     contact: Option<String>,
     rights_url: Option<String>,
+    #[serde(default)]
+    license_url: Option<String>,
     usage_terms: Option<String>,
     ai_constraints: Option<String>,
     dmi: Option<u8>,
@@ -68,6 +70,12 @@ impl RightsVerification {
     #[must_use]
     pub fn rights_url(&self) -> Option<&str> {
         self.rights_url.as_deref()
+    }
+
+    /// License URL, if present.
+    #[must_use]
+    pub fn license_url(&self) -> Option<&str> {
+        self.license_url.as_deref()
     }
 
     /// Usage terms text, if present.
@@ -108,6 +116,7 @@ impl RightsVerification {
             creator: None,
             contact: None,
             rights_url: None,
+            license_url: None,
             usage_terms: None,
             ai_constraints: None,
             dmi: None,
@@ -124,6 +133,7 @@ pub struct RightsVerificationBuilder {
     creator: Option<String>,
     contact: Option<String>,
     rights_url: Option<String>,
+    license_url: Option<String>,
     usage_terms: Option<String>,
     ai_constraints: Option<String>,
     dmi: Option<u8>,
@@ -164,6 +174,13 @@ impl RightsVerificationBuilder {
     #[must_use]
     pub fn rights_url(mut self, val: impl Into<String>) -> Self {
         self.rights_url = Some(val.into());
+        self
+    }
+
+    /// Set the license URL.
+    #[must_use]
+    pub fn license_url(mut self, val: impl Into<String>) -> Self {
+        self.license_url = Some(val.into());
         self
     }
 
@@ -211,6 +228,7 @@ impl RightsVerificationBuilder {
             creator: self.creator,
             contact: self.contact,
             rights_url: self.rights_url,
+            license_url: self.license_url,
             usage_terms: self.usage_terms,
             ai_constraints: self.ai_constraints,
             dmi: self.dmi,
@@ -468,13 +486,7 @@ pub struct SignatureVerification {
     public_key_id: Option<Vec<u8>>,
     expected_key_id: Option<Vec<u8>>,
     key_id_matched: bool,
-    /// Whether the manifest-supplied public key bytes matched the caller-owned
-    /// key bytes when `TrustPolicy::TrustVerifyingKeys` was used.
-    ///
-    /// `true` when no manifest key entry exists for the key ID (the caller-owned
-    /// key is used directly), when the manifest bytes match the caller-owned key,
-    /// or when key-ID-only trust was used (no caller-owned key to compare).
-    /// `false` when the manifest key bytes differ from the caller-owned key.
+    /// Whether manifest-supplied key bytes matched the caller-owned key (true when absent or unchecked).
     #[serde(default = "default_true")]
     key_material_matched: bool,
     trusted: bool,
@@ -523,13 +535,7 @@ impl SignatureVerification {
         self.key_id_matched
     }
 
-    /// Whether the manifest-supplied public key bytes matched the caller-owned
-    /// key bytes.
-    ///
-    /// Returns `true` when key-ID-only trust was used (no caller-owned key to
-    /// compare) or when the manifest bytes match the caller-owned key.
-    /// Returns `false` when the manifest key bytes differ from the caller-owned
-    /// key under `TrustPolicy::TrustVerifyingKeys`.
+    /// Whether manifest-supplied key bytes matched the caller-owned key.
     #[must_use]
     pub fn key_material_matched(&self) -> bool {
         self.key_material_matched
@@ -1108,10 +1114,7 @@ impl VerificationReport {
         crate::verification::VerificationReportBuilder::new()
     }
 
-    /// Construct a [`VerificationReport`] from a legacy [`NoticeVerification`](crate::types::NoticeVerification).
-    ///
-    /// This bridges the legacy verification API to the structured report format.
-    /// Fields not available from the legacy API are set to sensible defaults.
+    /// Construct a report from a legacy [`NoticeVerification`](crate::types::NoticeVerification).
     pub fn from_notice_verification(notice: &crate::types::NoticeVerification) -> Self {
         use crate::types::VerificationStatus;
 
@@ -1204,13 +1207,38 @@ impl VerificationReport {
             signatures: Vec::new(),
             bindings: BindingVerification::builder().build(),
             trust,
-            // Never carry the notice's own tier across: derive it from the
-            // facts this report actually holds so the strength can never
-            // claim more than `key_matched()`/`hmac_status()` support.
+            // Derive strength from the facts this report holds, never the notice's tier.
             evidence_strength: EvidenceStrength::NoNoticeFound,
             diagnostics: Vec::new(),
         };
         report.evidence_strength = report.compute_evidence_strength();
         report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RightsVerification;
+
+    #[test]
+    fn rights_verification_roundtrips_license_url() {
+        let rights = RightsVerification::builder()
+            .found(true)
+            .rights_url("https://example.com/rights")
+            .license_url("https://example.com/license")
+            .build();
+        let json = serde_json::to_string(&rights).unwrap();
+        let decoded: RightsVerification = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.rights_url(), Some("https://example.com/rights"));
+        assert_eq!(decoded.license_url(), Some("https://example.com/license"));
+    }
+
+    #[test]
+    fn missing_license_url_deserializes_to_none() {
+        let mut value =
+            serde_json::to_value(RightsVerification::builder().found(true).build()).unwrap();
+        value.as_object_mut().unwrap().remove("license_url");
+        let decoded: RightsVerification = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.license_url(), None);
     }
 }

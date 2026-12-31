@@ -12,12 +12,6 @@ use stegoeggo::{
     ProtectionRequest as RustRequest, ResourceLimits as RustLimits,
 };
 
-/// Runs a closure on a libuv worker and converts an unwind into a structured
-/// internal failure instead of aborting the host process.
-///
-/// The binding is built with `panic = "unwind"` in both dev and release, so
-/// the canonical call can be contained here without changing core Rust
-/// semantics.
 #[allow(clippy::result_large_err)]
 fn guarded<T>(operation: impl FnOnce() -> T) -> std::result::Result<T, NativeError> {
     catch_unwind(AssertUnwindSafe(operation))
@@ -211,16 +205,13 @@ impl Task for VerifyTask {
     }
 }
 
-/// Copies JavaScript-owned bytes into Rust-owned storage before the worker is
-/// scheduled. Mutating the caller's `Buffer`/`Uint8Array` after this call
-/// cannot change the bytes the worker processes.
+/// Copies JavaScript-owned bytes into Rust-owned storage before scheduling the worker.
 #[must_use]
 pub fn owned_bytes(data: &[u8]) -> Vec<u8> {
     data.to_vec()
 }
 
-/// Native entry point behind the public `protect` Promise. Copies the
-/// JavaScript bytes into Rust-owned storage before scheduling the worker.
+/// Native entry point behind the public `protect` Promise.
 #[napi(js_name = "protectInternal")]
 pub fn protect_internal(data: &[u8], request: &ProtectionRequest) -> AsyncTask<ProtectTask> {
     AsyncTask::new(ProtectTask {

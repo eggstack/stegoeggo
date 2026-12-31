@@ -7,18 +7,13 @@ import path from 'node:path'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
 
-/**
- * Repository-authoritative conformance fixtures. The Node binding reads the
- * root fixture set directly so no third copy is created under `bindings/node`.
- */
+/** Repository conformance fixtures; reads the root set directly rather than copying them here. */
 export const FIXTURE_DIR = path.resolve(here, '..', '..', '..', 'tests', 'fixtures', 'conformance', 'canonical')
 
-/** Reads a canonical conformance fixture. */
 export function fixture (name) {
   return readFileSync(path.join(FIXTURE_DIR, name))
 }
 
-/** The canonical conformance fixtures this binding's tests consume. */
 export const CANONICAL_FIXTURES = [
   'canonical_independent.png',
   'canonical_independent.jpg',
@@ -36,7 +31,6 @@ export const CANONICAL_FIXTURES = [
   'canonical_alt_prefix.jpg',
 ]
 
-/** Lazily loads the public CommonJS binding entry. */
 let cached = null
 export function binding () {
   if (cached === null) {
@@ -45,7 +39,6 @@ export function binding () {
   return cached
 }
 
-/** Applies optional request overrides shared by the request helpers. */
 function applyRest (request, rest) {
   let next = request
   if (rest.intensity !== undefined) next = next.withIntensity(rest.intensity)
@@ -63,7 +56,6 @@ function applyRest (request, rest) {
   return next
 }
 
-/** A metadata-only request pinned to a seed and timestamp for determinism. */
 export function metadataRequest (options = {}) {
   const {
     holder = 'Parity Co',
@@ -88,7 +80,6 @@ export function metadataRequest (options = {}) {
   return applyRest(request, rest)
 }
 
-/** A best-effort hidden-marker request. */
 export function hiddenMarkerRequest (options = {}) {
   const {
     holder = 'Marker Co',
@@ -108,12 +99,10 @@ export function hiddenMarkerRequest (options = {}) {
   return applyRest(request, rest)
 }
 
-/** SHA-256 hex digest of a byte buffer. */
 export function sha256 (data) {
   return createHash('sha256').update(data).digest('hex')
 }
 
-/** Awaits a rejected Promise and returns the rejection value. */
 export async function rejection (promise) {
   try {
     await promise

@@ -1,17 +1,11 @@
-//! JPEG Header Parsing
-//!
-//! Parses JPEG file headers to extract quantization tables, Huffman tables,
-//! and other metadata needed for transcoding.
+//! JPEG header parsing for quantization tables, Huffman tables, and metadata needed for transcoding.
 #![allow(dead_code)]
 
 use super::{Result, TranscoderError};
 
-/// Limits for JPEG header parsing to prevent resource exhaustion.
 #[derive(Debug, Clone)]
 pub struct ParseLimits {
-    /// Maximum number of JPEG segments to parse.
     pub max_jpeg_segments: usize,
-    /// Maximum size in bytes for a single JPEG segment.
     pub max_jpeg_segment_bytes: usize,
 }
 
@@ -25,13 +19,11 @@ impl Default for ParseLimits {
 }
 
 impl ParseLimits {
-    /// Maximum number of JPEG segments to parse.
     #[must_use]
     pub fn max_jpeg_segments(&self) -> usize {
         self.max_jpeg_segments
     }
 
-    /// Maximum size in bytes for a single JPEG segment.
     #[must_use]
     pub fn max_jpeg_segment_bytes(&self) -> usize {
         self.max_jpeg_segment_bytes
@@ -202,16 +194,13 @@ impl JpegHeader {
 
         let mut header = JpegHeader::default();
 
-        // Parse the outer JPEG stream sequentially from the leading SOI.
-        // This avoids false positives from marker-like byte sequences inside
-        // metadata payloads such as COM, APP1, or APP13 segments.
+        // Walk from SOI so marker-like bytes inside COM/APP1/APP13 payloads cannot be mistaken for markers.
         let mut pos = 2;
         let mut largest_width = 0usize;
         let mut largest_height = 0usize;
         let mut segment_count: usize = 0;
 
         while pos < data.len() {
-            // Find next marker - skip to 0xFF
             while pos < data.len() && data[pos] != 0xFF {
                 pos += 1;
             }
@@ -229,39 +218,34 @@ impl JpegHeader {
 
             let marker = data[pos + 1];
 
-            // Handle stuffed zeros (0xFF 0x00)
             if marker == 0x00 {
                 pos += 2;
                 continue;
             }
 
-            // RST markers (RST0-RST7: 0xFF 0xD0-0xFF 0xD7)
             if (0xD0..=0xD7).contains(&marker) {
                 pos += 2;
                 continue;
             }
 
-            // Skip standalone 0xFF that's not a marker (shouldn't happen in valid JPEG, but handle it)
             if marker == 0xFF {
                 pos += 1;
                 continue;
             }
 
-            //EOI - End of Image
             if marker == 0xD9 {
                 break;
             }
 
             segment_count += 1;
             if segment_count > limits.max_jpeg_segments() {
-                return Err(TranscoderError::InvalidFormat(format!(
+                return Err(TranscoderError::LimitExceeded(format!(
                     "JPEG segment count {} exceeds limit {}",
                     segment_count,
                     limits.max_jpeg_segments()
                 )));
             }
 
-            // Get segment length
             if pos + 3 >= data.len() {
                 return Err(TranscoderError::InvalidFormat(format!(
                     "Truncated segment length at byte offset {}",
@@ -279,7 +263,7 @@ impl JpegHeader {
             }
 
             if segment_len > limits.max_jpeg_segment_bytes() {
-                return Err(TranscoderError::InvalidFormat(format!(
+                return Err(TranscoderError::LimitExceeded(format!(
                     "JPEG segment size {} exceeds limit {}",
                     segment_len,
                     limits.max_jpeg_segment_bytes()
@@ -298,22 +282,21 @@ impl JpegHeader {
             let segment_data = &data[segment_data_start..segment_data_end];
 
             match marker {
-                // APP0 (JFIF)
                 0xE0 => {
                     header.app0_marker = Some(segment_data.to_vec());
                 }
-                // APP1 (EXIF, etc)
                 0xE1 => {
                     header.app1_markers.push(segment_data.to_vec());
                 }
-                // DQT - Define Quantization Table
                 0xDB => {
                     header.parse_dqt(segment_data)?;
                 }
-                // SOF0 - Start of Frame (baseline)
-                0xC0 => {
-                    // Parse all SOFs - we'll fix dimensions later
+                0xC0..=0xC2 => {
                     header.parse_sof(segment_data)?;
+                    if marker == 0xC2 {
+                        header.is_progressive = true;
+                        header.coding_process = JpegCodingProcess::ProgressiveDCT;
+                    }
                     if (header.width as usize) * (header.height as usize)
                         > largest_width * largest_height
                     {
@@ -321,39 +304,13 @@ impl JpegHeader {
                         largest_height = header.height as usize;
                     }
                 }
-                // SOF1 - Start of Frame (extended)
-                0xC1 => {
-                    header.parse_sof(segment_data)?;
-                    if (header.width as usize) * (header.height as usize)
-                        > largest_width * largest_height
-                    {
-                        largest_width = header.width as usize;
-                        largest_height = header.height as usize;
-                    }
-                }
-                // SOF2 - Start of Frame (progressive)
-                0xC2 => {
-                    header.parse_sof(segment_data)?;
-                    header.is_progressive = true;
-                    header.coding_process = JpegCodingProcess::ProgressiveDCT;
-                    if (header.width as usize) * (header.height as usize)
-                        > largest_width * largest_height
-                    {
-                        largest_width = header.width as usize;
-                        largest_height = header.height as usize;
-                    }
-                }
-                // DHT - Define Huffman Table
                 0xC4 => {
                     header.parse_dht(segment_data)?;
                 }
-                // SOS - Start of Scan
                 0xDA => {
                     header.parse_sos(segment_data)?;
-                    // Stop parsing header - rest is scan data
                     break;
                 }
-                // COM - Comment
                 0xFE => {
                     header.com_markers.push(segment_data.to_vec());
                 }
@@ -361,9 +318,7 @@ impl JpegHeader {
                     header.restart_interval =
                         ((segment_data[0] as u16) << 8) | (segment_data[1] as u16);
                 }
-                _ => {
-                    // Unknown marker - skip
-                }
+                _ => {}
             }
 
             pos += 2 + segment_len;
@@ -405,7 +360,6 @@ impl JpegHeader {
             let mut values = [0u16; 64];
 
             if precision == 8 {
-                // 8-bit precision reads data[pos + 1..=pos + 64]
                 if pos + 65 > data.len() {
                     return Err(TranscoderError::InvalidFormat(
                         "Truncated 8-bit DQT segment".into(),
@@ -416,7 +370,6 @@ impl JpegHeader {
                 }
                 pos += 65;
             } else {
-                // 16-bit precision needs 128 bytes of table data
                 if pos + 128 >= data.len() {
                     return Err(TranscoderError::InvalidFormat(
                         "Truncated 16-bit DQT segment".into(),
@@ -732,11 +685,7 @@ impl JpegHeader {
         Ok(segment_end)
     }
 
-    /// Analyze the complete scan structure of the JPEG without decoding entropy.
-    ///
-    /// This compatibility wrapper returns an empty structure for malformed input.
-    /// Supported-path decisions use [`Self::analyze_structure_checked`] so malformed
-    /// input cannot be mistaken for a valid or partially analyzed JPEG.
+    /// Compatibility wrapper returning an empty structure on malformed input; use `analyze_structure_checked` for decisions.
     pub fn analyze_structure(data: &[u8]) -> JpegStructure {
         Self::analyze_structure_checked(data).unwrap_or_else(|_| JpegStructure {
             scan_count: 0,
@@ -747,7 +696,6 @@ impl JpegHeader {
         })
     }
 
-    /// Analyze JPEG marker and entropy structure with checked bounds handling.
     pub(crate) fn analyze_structure_checked(data: &[u8]) -> Result<JpegStructure> {
         if data.len() < 2 {
             return Err(TranscoderError::InvalidFormat(
@@ -861,14 +809,12 @@ impl JpegHeader {
         Ok(structure)
     }
 
-    /// Return the number of scans detected in the JPEG.
     pub fn scan_count(data: &[u8]) -> usize {
         JpegHeader::analyze_structure_checked(data)
             .map(|structure| structure.scan_count)
             .unwrap_or(0)
     }
 
-    /// Check if the JPEG has a valid terminal EOI.
     pub fn has_valid_eoi(data: &[u8]) -> bool {
         JpegHeader::analyze_structure_checked(data)
             .map(|structure| structure.eoi_offset.is_some())
@@ -916,14 +862,11 @@ mod tests {
             data
         }
 
-        // 65 bytes is exactly one info byte plus the 64 table bytes the 8-bit
-        // branch reads through index `pos + 64`.
+        // 65 bytes covers the info byte plus all 64 table bytes the 8-bit branch reads.
         assert!(
             JpegHeader::parse(&dqt_segment(65)).is_ok(),
             "a complete 8-bit DQT table must parse"
         );
-        // One byte short must not be indexed past the segment, whatever the
-        // caller does with the resulting header.
         assert!(
             JpegHeader::parse(&dqt_segment(64)).is_ok(),
             "an incomplete trailing table is ignored, not read out of bounds"
@@ -1016,13 +959,8 @@ mod tests {
         assert!(header.height > 0);
     }
 
-    /// Regression test for a divide-by-zero panic discovered by the fuzz harness
-    /// in `fuzz/fuzz_targets/pipeline_bytes.rs`. A SOF segment with a component
-    /// whose sampling-factor nibble is 0 must be rejected at parse time, not
-    /// panic later in the entropy decoder.
     #[test]
     fn parse_rejects_zero_sampling_factor() {
-        // SOF0 + 1 component with h_sampling=0 (high nibble)
         let data: &[u8] = &[
             0xFF, 0xD8, // SOI
             0xFF, 0xC0, // SOF0
@@ -1041,9 +979,6 @@ mod tests {
         );
     }
 
-    /// Regression test for SOS table IDs > 3 causing OOB panic in entropy
-    /// decoder. The 4-bit field can encode 0-15 but only 0-3 are valid per
-    /// the JPEG spec. Malformed IDs are now rejected.
     #[test]
     fn parse_sos_rejects_invalid_table_ids() {
         let data: &[u8] = &[
@@ -1055,13 +990,11 @@ mod tests {
             0x00, 0x10, // width 16
             0x01, // 1 component
             0x01, 0x11, 0x00, // id=1, sampling=0x11 (h=1, v=1), quant=0
-            // DHT - define DC table 0
-            0xFF, 0xC4, 0x00, 0x1B, 0x00, // length=27, class=DC, id=0
+            0xFF, 0xC4, 0x00, 0x1B, 0x00, // DC table 0, length=27
             0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0x00, // counts
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, // values
-            // DHT - define AC table 0
-            0xFF, 0xC4, 0x00, 0xB5, 0x10, // length=181, class=AC, id=0
+            0xFF, 0xC4, 0x00, 0xB5, 0x10, // AC table 0, length=181
             0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05, 0x04, 0x04, 0x00, 0x00,
             0x01, 0x7D, // counts
             0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51,
@@ -1076,7 +1009,6 @@ mod tests {
             0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8,
             0xD9, 0xDA, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2,
             0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, // values
-            // SOS with table IDs = 0x55 (dc=5, ac=5) - should be rejected
             0xFF, 0xDA, 0x00, 0x08, // SOS, length=8
             0x01, // 1 component
             0x01, 0x55, // component_id=1, table_info=0x55 (dc=5, ac=5)
@@ -1091,7 +1023,6 @@ mod tests {
 
     #[test]
     fn parse_rejects_oversized_sampling_factor() {
-        // SOF0 + 1 component with h_sampling=5 (above JPEG max of 4)
         let data: &[u8] = &[
             0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x50,
             0x00, // id=1, sampling=0x50 (h=5, v=0)

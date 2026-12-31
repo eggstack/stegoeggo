@@ -1,8 +1,4 @@
 //! Machine-readable conformance reporting for independent interoperability testing.
-//!
-//! Provides structured types for the conformance harness to report check results,
-//! external parser extractions, and normalized comparisons between internal and
-//! external metadata observations.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -341,8 +337,7 @@ impl ConformanceReport {
         self.conflicts.push(conflict.to_string());
     }
 
-    /// Evaluate pass/fail based on checks. Sets `self.passed` to true only
-    /// if no checks have `Fail` severity.
+    /// Evaluates pass/fail: passes only when no check has `Fail` severity.
     pub fn evaluate(&mut self) {
         self.passed = !self
             .checks
@@ -375,9 +370,7 @@ impl ConformanceReport {
     }
 }
 
-/// Detect image format from magic bytes.
-///
-/// Returns `"png"`, `"jpeg"`, or `"webp"`, or `None` if unrecognized.
+/// Detects image format from magic bytes (`"png"`, `"jpeg"`, `"webp"`, or `None`).
 #[must_use]
 pub fn detect_format(bytes: &[u8]) -> Option<String> {
     if bytes.len() < 4 {
@@ -394,12 +387,7 @@ pub fn detect_format(bytes: &[u8]) -> Option<String> {
     }
 }
 
-/// Normalize a DMI value string for comparison.
-///
-/// Internal extraction returns `DmiValue::as_str()` values (e.g., "ProhibitedAiMlTraining").
-/// ExifTool returns PLUS vocab keys (e.g., "DMI-PROHIBITED-AIMLTRAINING") or display values
-/// (e.g., "Prohibited for AI/ML training"). This normalizes all forms for comparison.
-/// Also handles full canonical URIs (e.g., <http://ns.useplus.org/ldf/vocab/DMI-ALLOWED>).
+/// Normalizes DMI value strings and canonical URIs for comparison.
 #[must_use]
 pub fn normalize_dmi_value(s: &str) -> String {
     let stripped = s.strip_prefix(crate::types::PLUS_VOCAB_PREFIX).unwrap_or(s);
@@ -477,10 +465,7 @@ pub fn normalize_creator_list(v: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Known mojibake fixture where exiftool transcodes UTF-8 through a legacy
-/// codepage, producing a different byte sequence. This is a tool-specific
-/// limitation, not a StegoEggo defect. Scoped to the exact fixture, field,
-/// tool version range, and observed transformation.
+/// Known exiftool mojibake exception scoped to one fixture, field, and tool range.
 fn is_known_mojibake_exception(fixture: &str, field: &str, internal: &str, external: &str) -> bool {
     fixture.contains("canonical_unicode")
         && (field == "copyright" || field == "usage_terms")
@@ -489,12 +474,7 @@ fn is_known_mojibake_exception(fixture: &str, field: &str, internal: &str, exter
         && internal.chars().count() != external.chars().count()
 }
 
-/// Compare internal and external metadata extractions, adding check results
-/// to the report.
-///
-/// Uses field-specific normalization and produces Fail for meaningful
-/// mismatches. The `fixture_name` parameter enables narrowly-scoped exception
-/// handling for known tool limitations (e.g., mojibake).
+/// Compares internal and external extractions and records check results.
 pub fn compare_extractions(
     internal: &InternalExtraction,
     external: &ExternalExtraction,
@@ -710,10 +690,7 @@ pub fn compare_extractions(
     }
 }
 
-/// Recursively collect image fixture files from a directory.
-///
-/// Returns files matching supported image extensions (png, jpg, jpeg, webp),
-/// optionally filtered by format name.
+/// Recursively collects supported image fixtures from a directory.
 #[must_use]
 pub fn collect_fixture_files(dir: &Path, format_filter: &Option<String>) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -929,10 +906,7 @@ pub fn load_manifest(path: &Path) -> Result<FixtureManifest, String> {
     Ok(manifest)
 }
 
-/// Validate manifest structure before processing fixtures.
-///
-/// Checks for duplicate IDs, duplicate paths, empty IDs, path traversal,
-/// unsupported formats/categories, missing SHA-256, and other structural issues.
+/// Validates manifest structure before processing fixtures.
 pub fn validate_manifest(manifest: &FixtureManifest) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
     let mut seen_ids = std::collections::HashSet::new();
@@ -1029,10 +1003,7 @@ pub struct DigestCheckResult {
     pub matches: bool,
 }
 
-/// Verify SHA-256 digests of all fixtures referenced by the manifest.
-///
-/// Returns a `DigestCheckResult` for each entry. Callers should check
-/// `matches` to determine if verification passed.
+/// Verifies SHA-256 digests of all fixtures referenced by the manifest.
 pub fn verify_fixtures(manifest: &FixtureManifest, fixtures_dir: &Path) -> Vec<DigestCheckResult> {
     manifest
         .entries

@@ -5,15 +5,7 @@ use sha2::{Digest, Sha256};
 /// Schema version for provenance claims.
 pub const PROVENANCE_CLAIM_VERSION: u8 = 1;
 
-/// A canonical provenance claim shared by embedded and detached evidence.
-///
-/// This is the serializable type that represents a rights/provenance
-/// assertion about an image. It is used in both embedded payloads and
-/// detached manifests.
-///
-/// Fields are declared in lexicographic key order to ensure
-/// `serde_json::to_string` produces canonical output directly.
-/// The `claim_id` field is excluded from canonical serialization.
+/// Canonical provenance claim shared by embedded and detached evidence; `claim_id` is excluded from canonical JSON bytes.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProvenanceClaim {
     /// Unique claim identifier (16 bytes random, hex-encoded).
@@ -190,20 +182,14 @@ impl ProvenanceClaim {
         self
     }
 
-    /// Compute canonical JSON bytes for this claim.
-    ///
-    /// Produces deterministic JSON with sorted keys, no whitespace,
-    /// null omission, and the `claim_id` field excluded. This is the
-    /// form used for hashing and signing.
-    ///
-    /// `claim_id` is an unsigned label, not an integrity binding: it is
-    /// deliberately outside the signed bytes, so it can be rewritten in a
-    /// manifest whose signature still verifies. Do not present it as an
-    /// authenticated identifier, and do not use it for a trust decision —
-    /// [`Self::digest`] and the signature cover the content fields.
-    #[must_use]
-    pub fn canonical_bytes(&self) -> Vec<u8> {
+    pub(crate) fn canonical_json_value(&self, include_claim_id: bool) -> serde_json::Value {
         let mut map = serde_json::Map::new();
+        if include_claim_id {
+            map.insert(
+                "claim_id".into(),
+                serde_json::Value::String(hex::encode(self.claim_id)),
+            );
+        }
         map.insert(
             "content_code".into(),
             serde_json::Value::String(self.content_code.clone()),
@@ -261,8 +247,13 @@ impl ProvenanceClaim {
             );
         }
         map.insert("width".into(), serde_json::Value::Number(self.width.into()));
-        let canonical = serde_json::Value::Object(map);
-        serde_json::to_string(&canonical)
+        serde_json::Value::Object(map)
+    }
+
+    /// Compute canonical JSON bytes for hashing and signing; `claim_id` is excluded and unsigned.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        serde_json::to_string(&self.canonical_json_value(false))
             .unwrap_or_else(|_| "{}".to_string())
             .into_bytes()
     }
@@ -275,12 +266,7 @@ impl ProvenanceClaim {
         hasher.finalize().into()
     }
 
-    /// Try to create a claim ID from OS randomness.
-    ///
-    /// Returns `Ok` with 16 random bytes on success, or the underlying
-    /// `getrandom` error if entropy is unavailable. Callers that need an
-    /// infallible ID should use [`Self::random_claim_id`], which falls back
-    /// to time-based mixing.
+    /// Create a claim ID from OS randomness, returning the `getrandom` error if unavailable.
     pub fn try_random_claim_id() -> Result<[u8; 16], getrandom::Error> {
         let mut id = [0u8; 16];
         getrandom(&mut id)?;
@@ -311,5 +297,69 @@ impl ProvenanceClaim {
             id[0] = 42;
         }
         id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixed_claim() -> ProvenanceClaim {
+        let mut claim = ProvenanceClaim::new(1)
+            .with_content_code("iscc:test".to_string())
+            .with_creation_time(1000)
+            .with_source_facts("jpeg", 640, 480, 1024)
+            .with_issuer_id("issuer".to_string())
+            .with_notice_digest_raw("sha256:def".to_string())
+            .with_instance_digest_raw("sha256:abc".to_string())
+            .with_software("test/1.0")
+            .with_parent_claim("parent".to_string())
+            .with_statement_uri("https://example.com/license");
+        claim.claim_id = [0xAB; 16];
+        claim
+    }
+
+    #[test]
+    fn canonical_bytes_golden_without_claim_id() {
+        let claim = fixed_claim();
+        let expected = concat!(
+            r#"{"content_code":"iscc:test","created_at":1000,"file_size":1024,"#,
+            r#""format":"jpeg","height":480,"instance_digest":"sha256:abc","#,
+            r#""issuer_id":"issuer","notice_digest":"sha256:def","#,
+            r#""parent_claim_id":"parent","rights_policy":1,"schema_version":1,"#,
+            r#""software":"test/1.0","statement_uri":"https://example.com/license","#,
+            r#""width":640}"#
+        );
+        assert_eq!(
+            String::from_utf8(claim.canonical_bytes()).unwrap(),
+            expected
+        );
+        assert_eq!(
+            claim.canonical_json_value(false),
+            serde_json::from_str::<serde_json::Value>(expected).unwrap()
+        );
+    }
+
+    #[test]
+    fn canonical_json_value_controls_claim_id() {
+        let claim = fixed_claim();
+        let with_id = claim.canonical_json_value(true);
+        assert_eq!(with_id["claim_id"], "ab".repeat(16));
+        let without_id = claim.canonical_json_value(false);
+        assert!(without_id.get("claim_id").is_none());
+        assert_eq!(
+            with_id.as_object().unwrap().len(),
+            without_id.as_object().unwrap().len() + 1
+        );
+    }
+
+    #[test]
+    fn canonical_bytes_omits_absent_optional_fields() {
+        let mut claim = ProvenanceClaim::new(0);
+        claim.claim_id = [0u8; 16];
+        assert_eq!(
+            String::from_utf8(claim.canonical_bytes()).unwrap(),
+            r#"{"content_code":"","created_at":0,"file_size":0,"format":"","height":0,"instance_digest":"","issuer_id":"","notice_digest":"","rights_policy":0,"schema_version":1,"software":"","width":0}"#
+        );
     }
 }

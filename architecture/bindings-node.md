@@ -1,6 +1,6 @@
 # Node Bindings (napi-rs)
 
-**Sources:** `bindings/node/src/` — `enums.rs` (723) · `error.rs` (497) · `limits.rs` (428) · `notice.rs` (505) · `request.rs` (402) · `report.rs` (309) · `tasks.rs` (330) · `numeric.rs` (167) · `lib.rs` (101) · `src/bin/oracle.rs` (58) · `build.rs` (3); plus `bindings/node/index.d.ts` (809, generated) · `stegoeggo.d.ts` (142, hand-written) · `stegoeggo.js` (171, hand-written). Crate `stegoeggo-node` v0.4.2, `crate-type = ["cdylib"]`, `publish = false`, not published to npm.
+**Sources:** `bindings/node/src/` — `enums.rs` (742) · `error.rs` (485) · `limits.rs` (419) · `notice.rs` (502) · `request.rs` (387) · `report.rs` (309) · `tasks.rs` (321) · `numeric.rs` (163) · `lib.rs` (91) · `src/bin/oracle.rs` (58) · `build.rs` (3); plus `bindings/node/index.d.ts` (740, generated) · `stegoeggo.d.ts` (126, hand-written) · `stegoeggo.js` (114, hand-written). Crate `stegoeggo-node` v0.4.2, `crate-type = ["cdylib"]`, `publish = false`, not published to npm.
 
 A leaf napi-rs v3 addon that projects the canonical byte API to Node. It owns no protection logic: `src/tasks.rs` is the only file that calls the library, and it calls exactly four entry points. The crate is excluded from the root workspace (`Cargo.toml` `exclude = ["bindings"]`) and opens its own `[workspace]` table, so it is versioned and feature-set independently of the Rust workspace.
 
@@ -33,7 +33,7 @@ napi-build = "2.5.0"
 Consequences of `default-features = false` and version `0.4.2`:
 
 - No `async` (tokio), no `parallel` (rayon), no `signatures`, no `detached-manifest`, no `iscc`, no `conformance`. The binding layers its own `Task` types instead of the library's async API ([async-api.md](async-api.md)).
-- No `webp` feature. This is *not* a capability gap: the root `webp` feature only gates the `pub use stegoeggo_stego::webp` re-export (`src/lib.rs:251`). The library's WebP hidden-marker path is the `image`-crate LSB path (`src/protected/steganography/mod.rs:188`), which is compiled in regardless. The carrier's optional WebP *byte facade* is simply not reachable from here.
+- No `webp` feature. This is *not* a capability gap: the root `webp` feature only gates the `pub use stegoeggo_stego::webp` re-export (`src/lib.rs:72`). The library's WebP hidden-marker path is the `image`-crate LSB path (`src/protected/steganography/mod.rs:190`), which is compiled in regardless. The carrier's optional WebP *byte facade* is simply not reachable from here.
 - Not a workspace member, so `./scripts/check.sh`, `cargo test --workspace`, and `cargo deny` do not cover this crate. It is gated by its own workflow instead.
 
 Profile divergence from the root release profile is deliberate. The root sets `panic = "abort"`; the addon sets `panic = "unwind"` in both profiles, which is what makes the `catch_unwind` guard in `tasks.rs` possible:
@@ -55,21 +55,21 @@ Grouped by concern. Every entry is a `#[napi]` item; the owning file is the Rust
 
 | JS export | Kind | Owner | Reaches |
 |-----------|------|-------|---------|
-| `stegoeggoVersion()` | fn | `lib.rs:47` | `env!("CARGO_PKG_VERSION")` — no library call |
-| `detectFormat(data)` | fn (sync) | `lib.rs:57` | `ImageOutputFormat::from_magic_bytes` only |
+| `stegoeggoVersion()` | fn | `lib.rs:42` | `env!("CARGO_PKG_VERSION")` — no library call |
+| `detectFormat(data)` | fn (sync) | `lib.rs:48` | `ImageOutputFormat::from_magic_bytes` only |
 | `ProtectionRequest` (+ 3 static factories, 15 `with*`, 8 getters) | class | `request.rs` | none; pure builder projection |
 | `RightsNotice` (constructor, 17 `with*`, 18 getters) | class | `notice.rs` | none |
 | `ProcessingOptions` (constructor, 8 `with*`, 8 getters) | class | `notice.rs` | none |
-| `HiddenMarkerMode` (4 static factories, 2 getters) | class | `enums.rs:323` | none; validates `tileSize` in `32..=1024` |
+| `HiddenMarkerMode` (4 static factories, 2 getters) | class | `enums.rs:314` | none; validates `tileSize` in `32..=1024` |
 | `ResourceLimits` (1 factory, `toBuilder`, 18 getters) | class | `limits.rs` | none |
 | `ResourceLimitsBuilder` (1 factory, 18 `with*`, `build`) | class | `limits.rs` | none |
-| `protectInternal(data, request)` | fn → `Promise` | `tasks.rs:224` | `process_request_bytes` |
-| `protectWithWarningsInternal(data, request)` | fn → `Promise` | `tasks.rs:233` | `process_request_bytes_with_warnings` |
-| `protectWithReportInternal(data, request)` | fn → `Promise` | `tasks.rs:245` | `process_request_bytes_with_report` |
-| `verifyInternal(data, macKey?, resourceLimits?)` | fn → `Promise` | `tasks.rs:257` | `verify_image_bytes_report` / `verify_image_bytes_report_with_limits` |
-| `ProtectOutcome`, `ProtectWithWarningsOutcome`, `ProtectWithReportOutcome`, `VerifyOutcome` | interface | `tasks.rs:28-65` | — |
+| `protectInternal(data, request)` | fn → `Promise` | `tasks.rs:216` | `process_request_bytes` |
+| `protectWithWarningsInternal(data, request)` | fn → `Promise` | `tasks.rs:225` | `process_request_bytes_with_warnings` |
+| `protectWithReportInternal(data, request)` | fn → `Promise` | `tasks.rs:237` | `process_request_bytes_with_report` |
+| `verifyInternal(data, macKey?, resourceLimits?)` | fn → `Promise` | `tasks.rs:249` | `verify_image_bytes_report` / `verify_image_bytes_report_with_limits` |
+| `ProtectOutcome`, `ProtectWithWarningsOutcome`, `ProtectWithReportOutcome`, `VerifyOutcome` | interface | `tasks.rs:23-65` | — |
 | `ExecutionReport`, `ResourceUsage`, `VerificationReport`, `RightsVerification`, `HiddenMarkerVerification`, `AuthenticationVerification`, `BindingVerification`, `TrustEvaluation`, `Diagnostic` | interface | `report.rs` | — |
-| `NativeError` | interface | `error.rs:86` | — |
+| `NativeError` | interface | `error.rs:77` | — |
 | `ErrorCode` + 13 `#[napi(string_enum)]` types | enum | `error.rs`, `enums.rs` | — |
 | `protect`, `protectWithWarnings`, `protectWithReport`, `verify`, `toPublicError` | fn | `stegoeggo.js` (JS) | wraps the four `*Internal` promises |
 
@@ -368,7 +368,7 @@ It is deliberately tiny: positional argv only, `metadata` or `marker` mode, a `u
 
 Three files, two provenance classes.
 
-`index.d.ts` (809 lines) and `index.js` are **generated** by `@napi-rs/cli` and committed. `stegoeggo.d.ts` (142 lines) and `stegoeggo.js` (171 lines) are **hand-maintained**. The split is deliberate: everything mechanically derivable from Rust is generated; the four public Promise operations and the structured error contract are hand-written because they exist only in the wrapper.
+`index.d.ts` (740 lines) and `index.js` are **generated** by `@napi-rs/cli` and committed. `stegoeggo.d.ts` (126 lines) and `stegoeggo.js` (114 lines) are **hand-maintained**. The split is deliberate: everything mechanically derivable from Rust is generated; the four public Promise operations and the structured error contract are hand-written because they exist only in the wrapper.
 
 `stegoeggo.d.ts` re-exports 28 names from `./index.js` and adds what the generator cannot express:
 
@@ -412,13 +412,13 @@ They are consumed by `scripts/check-release-contract.py`, which only asserts the
 
 Each is grounded in a specific line above.
 
-- **`licenseUrl` is a duplicate of `rightsUrl`, and the real license URL is dropped.** `report.rs:133` reads `license_url: value.rights_url().map(ToString::to_string)`. The canonical `RightsVerification` (`src/verification/report.rs:30-40`) has `rights_url` and no `license_url` field at all, so there is nothing else to read — but `canonical.rs` does carry a separate `license_url` that this projection never surfaces. JS callers reading `report.rights.licenseUrl` get a second copy of the rights URL, and the actual license URL is never reported. This is a live data-correctness bug, not a theoretical one.
-- **Silent enum downgrade on unknown core variants.** Every `From<Rust…>` in `enums.rs` ends in a catch-all that maps an unrecognised canonical variant to a *plausible* value rather than an error: `_ => Self::Unspecified` (RightsPolicy, DmiValue), `_ => Self::Png` (ImageOutputFormat), `_ => Self::QTableSeed` (EvidenceChannel), `_ => Self::Xmp` (FieldSource), `_ => Self::BestEffort` (HiddenMarkerKind), `_ => Self::MissingMacKey` (ProtectionWarning), and so on. If the core adds a variant, the addon reports the wrong fact confidently instead of failing. The `DmiValue` and `FieldSource` cases are the dangerous direction, because `UNSPECIFIED`/`xmp` is a weaker claim, not a louder one.
+- **`licenseUrl` is projected independently from `rightsUrl`.** `report.rs` reads `value.license_url()` from canonical `RightsVerification`, which carries a separate `license_url` field (serde-defaulted for compatibility) populated from canonical facts. Distinct license URL and web-statement-of-rights values are preserved and covered by `operations.test.mjs`.
+- **Most `From<Rust…>` projections still end in catch-alls.** `FieldSource` now maps every canonical variant explicitly — including `Unavailable`, `CallerSupplied`, and `Computed`, alongside the retained non-canonical `QTableSeed` extension — and an unprotected image reports `hiddenMarker.source === 'unavailable'`. The other enum projections (`RightsPolicy`, `DmiValue`, `ImageOutputFormat`, `EvidenceChannel`, `HiddenMarkerKind`, `ProtectionWarning`, `VerificationStatus`, `EvidenceStrength`, `DiagnosticLevel`) still default unrecognised future variants to a plausible value rather than erroring, so canonical variant additions must update them explicitly.
 - **Full input copy per call, twice.** `owned_bytes` copies the entire input on the JS thread before the worker starts, and the output crosses back as a fresh napi `Buffer`. For a 100 MiB default-limit input that is a 200 MiB transient cost with no zero-copy path. This is the price of the lifetime guarantee and is the correct trade, but it is a real memory ceiling worth knowing before calling `protect` in a loop.
 - **`with_channels` is an allowlist.** `with_hidden_marker_mode` and `with_authentication` rebuild the request through `RustRequest::new(...)` plus an explicit re-list. A canonical field added to `ProtectionRequest` later is silently dropped by those two methods unless `with_channels` is updated in the same change. There is no test that compares a channel-mutated request against an unmutated one field-by-field.
-- **`with_stego_redundancy` does not enforce the `1..=10` its doc comment claims.** `request.rs:134` only calls `numeric::to_usize`; the canonical `with_stego_redundancy` is infallible (`src/types/request.rs:358`). Out-of-range values therefore surface as a downstream steganography error, not `ERR_STEGOEGGO_INVALID_CONFIG`, and the binding is the only place a caller could have caught it cheaply. By contrast `HiddenMarkerMode::tiled` *does* validate `32..=1024` in the binding.
+- **`with_stego_redundancy` does not enforce the `1..=10` its doc comment claims.** `request.rs:125-130` only calls `numeric::to_usize`; the canonical `with_stego_redundancy` is infallible (`src/types/request.rs:320`). Out-of-range values therefore surface as a downstream steganography error, not `ERR_STEGOEGGO_INVALID_CONFIG`, and the binding is the only place a caller could have caught it cheaply. By contrast `HiddenMarkerMode::tiled` *does* validate `32..=1024` in the binding.
 - **`stegoeggoVersion` is not the library version.** It returns `CARGO_PKG_VERSION` of the addon, not `stegoeggo`'s. They agree only because the addon pins `=0.4.2`; nothing enforces that the two stay in lockstep, and the pinning is outside this crate's own build.
-- **Verification report drops the signature channel.** The binding's `VerificationReport` has no `signatures` field, while the canonical struct has `signatures: Vec<SignatureVerification>` (`src/verification/report.rs:1009`). This is correct today because the `signatures` feature is off in the addon, but it means enabling the feature would silently produce an incomplete report rather than a compile error.
+- **Verification report drops the signature channel.** The binding's `VerificationReport` has no `signatures` field, while the canonical struct has `signatures: Vec<SignatureVerification>` (`src/verification/report.rs:1015`). This is correct today because the `signatures` feature is off in the addon, but it means enabling the feature would silently produce an incomplete report rather than a compile error.
 - **Not covered by the standard gates.** `exclude = ["bindings"]` means `cargo fmt`, `clippy`, and `cargo test --workspace` skip this crate, and it has no `#![forbid(unsafe_code)]`. Its only Rust-level gates are `node-binding.yml` (Linux x86_64) and `release-node.yml` (manual, five targets) — neither runs `clippy` or `fmt --check`.
 - **Stale local `.node` binaries are committed in the working tree.** `stegoeggo.darwin-arm64.node` and `stegoeggo.darwin-x64.node` sit alongside `node_modules/` and `target/`. `.gitignore` covers them, but a developer testing on macOS can exercise a hand-built addon that does not match the current Rust source; the CI drift check only covers `index.js`/`index.d.ts`, not the binary.
 
@@ -429,7 +429,7 @@ The generated `index.d.ts` agrees with the Rust source on every name, arity, cas
 - `stegoeggo.d.ts` documents `NativeError` (from the generated `index.d.ts`) with nullable fields, but its own `StegoEggoErrorDetails` declares the same fields as optional (`resource?: string`). Both are correct — the wrapper omits null fields rather than copying them — but the two types are not structurally identical, and a consumer comparing them must account for the optionality. This is intended, not drift; `stegoeggo.d.ts` says the generated file "must never be used to hide a mismatched runtime type".
 - `index.d.ts` exports no public `protect`/`verify`. Consumers importing from the package root get `stegoeggo.d.ts` (per `package.json` `types`), so this is invisible in normal use; it only matters when a consumer deep-imports the `./native` subpath, which is declared to point at `index.d.ts`.
 
-Not verified by execution: everything above was read, not run. I did not execute `pnpm build`, `pnpm test`, `pnpm test:parity`, or `cargo test` for this crate, and the drift/typecheck/parity assertions are reported as *read from configuration*, not as observed results.
+Verified by execution on this tree: `pnpm --dir bindings/node build` completed with byte-identical `index.js` and `index.d.ts` (SHA-256 unchanged before and after, confirming the working-tree generated declarations match current Rust source); `pnpm --dir bindings/node smoke` printed `stegoeggo package smoke ok (version 0.4.2)`; `cargo test --manifest-path bindings/node/Cargo.toml` passed 57 tests; `pnpm test` passed 66/66; `pnpm typecheck` passed; and `pnpm test:parity` passed 7/7, including byte-exact agreement with the Rust CLI and oracle. `release-node.yml` and the macOS/Windows targets were not executed locally.
 
 ## Relationship to other modules
 

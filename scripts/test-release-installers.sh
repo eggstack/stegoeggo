@@ -22,11 +22,42 @@ fail() {
 assert_contains() {
     local needle="$1"
     local file="$2"
-    rg -F "$needle" "$file" >/dev/null || {
+    grep -Fq -- "$needle" "$file" || {
         echo "Contents of $file:" >&2
         sed -n '1,40p' "$file" >&2
         fail "'$needle' not found in $file"
     }
+}
+
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        fail "neither sha256sum nor shasum is available"
+    fi
+}
+
+write_sidecar() {
+    local path="$1"
+    printf '%s  %s\n' "$(sha256 "$path")" "$(basename "$path")" > "$path.sha256"
+}
+
+wait_for_port() {
+    local port_file="$1"
+    local attempts=200
+    local attempt=0
+    while [[ ! -s "$port_file" ]]; do
+        if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+            fail "fixture HTTP server (pid $SERVER_PID) exited before writing $port_file"
+        fi
+        attempt=$((attempt + 1))
+        if (( attempt >= attempts )); then
+            fail "timed out after 10s waiting for fixture HTTP server (pid $SERVER_PID) to write $port_file"
+        fi
+        sleep 0.05
+    done
 }
 
 make_binary() {
@@ -53,7 +84,7 @@ make_release_tree() {
         make_binary "$root/releases/latest/download/$asset" "$version"
         make_binary "$root/releases/download/v$version/$asset" "$version"
         for path in "$root/releases/latest/download/$asset" "$root/releases/download/v$version/$asset"; do
-            sha256sum "$path" > "$path.sha256"
+            write_sidecar "$path"
         done
     done
     cp "$ROOT_DIR/packaging/install.sh" "$root/releases/latest/download/install.sh"
@@ -84,7 +115,7 @@ port_file.write_text(str(server.server_port))
 server.serve_forever()
 PY
 SERVER_PID=$!
-until [[ -s "$PORT_FILE" ]]; do sleep 0.05; done
+wait_for_port "$PORT_FILE"
 BASE_URL="http://127.0.0.1:$(<"$PORT_FILE")/good/releases"
 
 RELEASE_ROOT="$TEMP_ROOT/good"
@@ -110,7 +141,7 @@ done
 BAD_IDENTITY="$TEMP_ROOT/bad-identity"
 make_release_tree "$BAD_IDENTITY" "1.2.3"
 make_binary "$BAD_IDENTITY/releases/download/v1.2.3/stegoeggo-$current_target" "9.9.9"
-sha256sum "$BAD_IDENTITY/releases/download/v1.2.3/stegoeggo-$current_target" > "$BAD_IDENTITY/releases/download/v1.2.3/stegoeggo-$current_target.sha256"
+write_sidecar "$BAD_IDENTITY/releases/download/v1.2.3/stegoeggo-$current_target"
 if HOME="$TEMP_ROOT/home-bad-identity" STEGOEGGO_RELEASES_URL="http://127.0.0.1:$(<"$PORT_FILE")/bad-identity/releases" "$INSTALLER" --version 1.2.3 >/dev/null 2>"$TEMP_ROOT/bad-identity.err"; then
     fail "candidate identity mismatch unexpectedly succeeded"
 fi

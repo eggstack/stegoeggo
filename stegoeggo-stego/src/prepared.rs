@@ -1,36 +1,4 @@
-//! Opaque prepared-JPEG carrier for repeated generic operations.
-//!
-//! [`PreparedJpeg`] retains one coefficient decode for repeated capacity,
-//! extraction, and strict-embedding operations against the same encoded
-//! JPEG. Parser headers, coefficient maps, Huffman state, and F5
-//! implementation objects stay private; only operation-level methods are
-//! exposed.
-//!
-//! `PreparedJpeg::new` preserves the historical 0.x JPEG input and dimension
-//! domain. Use [`PreparedJpeg::new_with_limits`] for untrusted input. One-shot
-//! functions in [`crate::jpeg`] delegate to the same decoded-state helpers,
-//! so prepared and one-shot results agree exactly.
-//!
-//! # Capacity units
-//!
-//! Capacity is reported in **eligible AC coefficients with `|coef| >= 2`
-//! after canonicalization**, matching [`crate::jpeg::capacity`].
-//!
-//! # Examples
-//!
-//! ```rust,no_run
-//! use stegoeggo_stego::jpeg::JpegConfig;
-//! use stegoeggo_stego::prepared::PreparedJpeg;
-//!
-//! let jpeg_bytes = std::fs::read("photo.jpg").unwrap();
-//! let prepared = PreparedJpeg::new(&jpeg_bytes).unwrap();
-//! let config = JpegConfig::new(42);
-//! let report = prepared.capacity(100, &config).unwrap();
-//! if report.is_sufficient() {
-//!     let payload = prepared.extract_framed(&config).unwrap();
-//!     println!("{} bytes", payload.len());
-//! }
-//! ```
+//! Opaque prepared-JPEG carrier decoding once for repeated operations; use [`PreparedJpeg::new_with_limits`] for untrusted input.
 
 use crate::error::StegoError;
 use crate::jpeg::{
@@ -41,13 +9,7 @@ use crate::jpeg::{
 };
 use crate::types::TileConfig;
 
-/// A borrowed JPEG carrier decoded once for repeated operations.
-///
-/// Construct with [`PreparedJpeg::new`]. Read-only operations reuse the
-/// single coefficient decode from construction; strict embedding clones
-/// only the coefficient structures needed for the output, so a failed
-/// embed never poisons the prepared state. The constructor borrows the
-/// caller's encoded bytes and never copies the full JPEG.
+/// Borrowed JPEG carrier decoded once for repeated operations; failed embeds never poison state.
 pub struct PreparedJpeg<'a> {
     source: &'a [u8],
     support: JpegSupport,
@@ -56,27 +18,12 @@ pub struct PreparedJpeg<'a> {
 }
 
 impl<'a> PreparedJpeg<'a> {
-    /// Prepare a JPEG for repeated carrier operations.
-    ///
-    /// Parsing and support classification match the one-shot functions:
-    /// malformed inputs return [`StegoError::MalformedInput`]. Supported
-    /// inputs decode coefficients once; well-formed but unsupported inputs
-    /// (progressive, multi-scan, restart intervals, and the other
-    /// [`JpegSupport::Unsupported`] reasons) still construct successfully
-    /// so callers can probe support without parsing twice, and
-    /// coefficient operations on them return
-    /// [`StegoError::UnsupportedJpeg`].
+    /// Prepare a JPEG matching the one-shot parser; unsupported structures construct for probing, while coefficient operations return [`StegoError::UnsupportedJpeg`].
     pub fn new(encoded: &'a [u8]) -> Result<Self, StegoError> {
         Self::new_with_profile(encoded, &crate::CarrierLimits::legacy_compatibility(), true)
     }
 
-    /// Prepare a JPEG under a carrier-owned [`crate::CarrierLimits`].
-    ///
-    /// Bounds input bytes, JPEG segments, and decoded dimensions before the
-    /// single coefficient decode; limit failures map to
-    /// [`StegoError::ResourceLimitExceeded`]. The stored limits also bound
-    /// subsequent framed-size and tiled-search operations on this handle.
-    /// The handle remains reusable after failed queries or embeds.
+    /// Prepare a JPEG under [`crate::CarrierLimits`], which also bound later framed and tiled operations.
     pub fn new_with_limits(
         encoded: &'a [u8],
         limits: &crate::CarrierLimits,
@@ -128,9 +75,7 @@ impl<'a> PreparedJpeg<'a> {
         })
     }
 
-    /// Query the available DCT capacity, reusing the prepared decode.
-    ///
-    /// Matches [`crate::jpeg::capacity`] exactly.
+    /// Query DCT capacity in eligible AC coefficients, matching [`crate::jpeg::capacity`].
     pub fn capacity(
         &self,
         payload_len: usize,
@@ -143,10 +88,7 @@ impl<'a> PreparedJpeg<'a> {
         )
     }
 
-    /// Extract raw bytes, reusing the prepared decode.
-    ///
-    /// Matches [`crate::jpeg::extract`] exactly, including the
-    /// `actual_redundancy` contract.
+    /// Extract raw bytes, matching [`crate::jpeg::extract`].
     pub fn extract(
         &self,
         payload_len: usize,
@@ -161,10 +103,7 @@ impl<'a> PreparedJpeg<'a> {
         )
     }
 
-    /// Extract a framed payload, reusing the prepared decode.
-    ///
-    /// Matches [`crate::jpeg::extract_framed`] exactly, with the framed
-    /// total additionally bounded by this handle's [`crate::CarrierLimits`].
+    /// Extract a framed payload, matching [`crate::jpeg::extract_framed`] within `limits`.
     pub fn extract_framed(&self, config: &JpegConfig) -> Result<Vec<u8>, StegoError> {
         extract_framed_from_decoded_with_limits(
             self.decoded_or_unsupported()?,
@@ -173,11 +112,7 @@ impl<'a> PreparedJpeg<'a> {
         )
     }
 
-    /// Extract tiled raw bytes, reusing the prepared decode.
-    ///
-    /// Matches [`crate::jpeg::extract_tiled`] exactly, including the
-    /// bounded `max_origins` search additionally bounded by this handle's
-    /// [`crate::CarrierLimits`].
+    /// Extract tiled raw bytes, matching [`crate::jpeg::extract_tiled`] within `limits`.
     pub fn extract_tiled(
         &self,
         payload_len: usize,
@@ -193,11 +128,7 @@ impl<'a> PreparedJpeg<'a> {
         )
     }
 
-    /// Extract a framed tiled payload, reusing the prepared decode.
-    ///
-    /// Matches [`crate::jpeg::extract_tiled_framed`] exactly, with framed
-    /// totals and `max_origins` additionally bounded by this handle's
-    /// [`crate::CarrierLimits`].
+    /// Extract a framed tiled payload, matching [`crate::jpeg::extract_tiled_framed`].
     pub fn extract_tiled_framed(
         &self,
         config: &TileConfig,
@@ -211,12 +142,7 @@ impl<'a> PreparedJpeg<'a> {
         )
     }
 
-    /// Strict-embed at exactly the requested redundancy.
-    ///
-    /// Matches [`crate::jpeg::embed_strict`] exactly, including the
-    /// container-preserving encode against the borrowed source bytes.
-    /// Only the structures needed for the output are cloned, so a failed
-    /// attempt leaves the prepared state unchanged and reusable.
+    /// Strict-embed at exactly the requested redundancy, matching [`crate::jpeg::embed_strict`].
     pub fn embed_strict(
         &self,
         payload: &[u8],
@@ -225,10 +151,7 @@ impl<'a> PreparedJpeg<'a> {
         embed_strict_from_decoded(self.decoded_or_unsupported()?, self.source, payload, config)
     }
 
-    /// Strict-embed a framed payload at exactly the requested redundancy.
-    ///
-    /// Matches [`crate::jpeg::embed_framed_strict`] exactly, with the framed
-    /// total additionally bounded by this handle's [`crate::CarrierLimits`].
+    /// Strict-embed a framed payload within `limits`, matching [`crate::jpeg::embed_framed_strict`].
     pub fn embed_framed_strict(
         &self,
         payload: &[u8],
@@ -239,15 +162,7 @@ impl<'a> PreparedJpeg<'a> {
         self.embed_strict(&framed, config)
     }
 
-    /// Tiled exact embed, reusing the prepared decode.
-    ///
-    /// Matches [`crate::jpeg::embed_tiled`] exactly, including the
-    /// container-preserving encode against the borrowed source bytes and the
-    /// production self-check from already-mutated in-memory coefficients (one
-    /// decode at construction plus one encode here, no re-decode). Only the
-    /// structures needed for the output are cloned, so a failed attempt
-    /// leaves the prepared state unchanged and reusable. No best-effort
-    /// application degradation is added to the prepared handle.
+    /// Tiled exact embed matching [`crate::jpeg::embed_tiled`], reusing the prepared decode.
     pub fn embed_tiled(
         &self,
         payload: &[u8],
@@ -256,10 +171,7 @@ impl<'a> PreparedJpeg<'a> {
         embed_tiled_from_decoded(self.decoded_or_unsupported()?, self.source, payload, config)
     }
 
-    /// Framed tiled exact embed, reusing the prepared decode.
-    ///
-    /// Matches [`crate::jpeg::embed_tiled_framed`] exactly, with the framed
-    /// total additionally bounded by this handle's [`crate::CarrierLimits`].
+    /// Framed tiled exact embed within `limits`, matching [`crate::jpeg::embed_tiled_framed`].
     pub fn embed_tiled_framed(
         &self,
         payload: &[u8],
@@ -270,10 +182,7 @@ impl<'a> PreparedJpeg<'a> {
         self.embed_tiled(&framed, config)
     }
 
-    /// Read the quantization-table seed hint from the source JPEG.
-    ///
-    /// Matches [`crate::jpeg::extract_seed_hint`]; available even for
-    /// unsupported structures because it is header-only.
+    /// Read the quantization-table seed hint, matching [`crate::jpeg::extract_seed_hint`].
     pub fn seed_hint(&self) -> Result<Option<u64>, StegoError> {
         super::jpeg::extract_seed_hint(self.source)
     }

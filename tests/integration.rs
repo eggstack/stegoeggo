@@ -425,7 +425,6 @@ mod steganography {
         let protected_bytes =
             process_image_bytes(&jpeg_bytes, ProtectionLevel::Standard, &ctx).unwrap();
 
-        // For JPEG, we verify via metadata since pixel-based stego has limited robustness
         let metadata_seed = RightsMetadataProtector::extract_seed_from_image(&protected_bytes);
         assert_eq!(
             metadata_seed,
@@ -445,7 +444,6 @@ mod steganography {
             let protected =
                 process_image_bytes(&jpeg_bytes, ProtectionLevel::Standard, &ctx).unwrap();
 
-            // For JPEG, verify via metadata
             let metadata_seed = RightsMetadataProtector::extract_seed_from_image(&protected);
             assert_eq!(
                 metadata_seed,
@@ -467,7 +465,6 @@ mod steganography {
         let protected_bytes =
             process_image_bytes(&jpeg_bytes, ProtectionLevel::Standard, &ctx).unwrap();
 
-        // For JPEG, verify via metadata
         let metadata_seed = RightsMetadataProtector::extract_seed_from_image(&protected_bytes);
         assert_eq!(
             metadata_seed,
@@ -491,11 +488,9 @@ mod steganography {
 
         let stego = SteganographyProtector::new();
 
-        // Metadata seed should be extractable from the protected bytes
         let seed = RightsMetadataProtector::extract_seed_from_image(&protected_bytes);
         assert_eq!(seed, Some(42), "Metadata seed should be extractable");
 
-        // Verify via DynamicImage round-trip with correct MAC key
         let protected_img = image::load_from_memory(&protected_bytes).unwrap();
         let payload = stego.extract_payload_with_key(&protected_img, &key);
         assert!(
@@ -914,7 +909,6 @@ mod edge_case_tests {
 
     #[test]
     fn test_unsupported_format_random_bytes() {
-        // Pure random data without any valid image magic bytes
         let garbage = vec![0xAB; 64];
         let ctx = create_test_context();
         let result = process_image_bytes(&garbage, ProtectionLevel::Standard, &ctx);
@@ -986,9 +980,6 @@ mod verify_tests {
             !result.is_verified(),
             "Metadata-only evidence should not be treated as payload verification"
         );
-        // The metadata seed must be reachable either through the dedicated
-        // `MetadataOnly` variant or through verification details. Either
-        // outcome is acceptable as long as callers can recover the seed.
         assert!(
             result.metadata_seed().is_some()
                 || result.payload().is_some()
@@ -1071,7 +1062,6 @@ mod serde_tests {
         let json = serde_json::to_string(&ctx).unwrap();
         let restored: ProtectionContext = serde_json::from_str(&json).unwrap();
 
-        // Config is #[serde(skip)] — should be None after roundtrip
         assert_eq!(restored.seed(), 12345);
         assert_eq!(restored.intensity(), 0.7);
         assert!(
@@ -1111,12 +1101,10 @@ mod webp_tests {
         let protected_bytes =
             process_image_bytes(&png_bytes, ProtectionLevel::Standard, &ctx).unwrap();
 
-        // Output should be valid WebP
         assert!(protected_bytes.len() >= 12, "WebP output too short");
         assert_eq!(&protected_bytes[0..4], b"RIFF", "Should start with RIFF");
         assert_eq!(&protected_bytes[8..12], b"WEBP", "Should contain WEBP");
 
-        // Should be loadable
         let protected_img = image::load_from_memory(&protected_bytes);
         assert!(protected_img.is_ok(), "WebP should be loadable");
     }
@@ -1713,8 +1701,6 @@ mod progressive_jpeg_warning {
 
     #[test]
     fn test_lsb_capacity_warning_uses_effective_payload_size() {
-        // With v3 payloads, both CRC (36 bytes) and HMAC (48 bytes) are small.
-        // Use a tiny image that can't fit either.
         let img = create_test_image(20, 20);
         let png_bytes = image_to_png_bytes(&img);
 
@@ -1727,7 +1713,6 @@ mod progressive_jpeg_warning {
         .unwrap();
         assert!(warnings_without_mac.contains(&ProtectionWarning::LsbCapacitySkipped));
 
-        // Use a larger image that can fit the v3 HMAC payload at default redundancy.
         let img = create_test_image(40, 40);
         let png_bytes = image_to_png_bytes(&img);
         let ctx_with_mac = ProtectionContext::new(0.5, 42)
@@ -2275,10 +2260,6 @@ mod warning_severity_tests {
         );
     }
 }
-
-// ============================================================================
-// Capacity matrix: {format} × {marker mode} × HMAC-128
-// ============================================================================
 
 mod capacity_matrix {
     use super::*;

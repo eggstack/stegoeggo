@@ -117,7 +117,63 @@ pub(crate) fn build_protection_request_with_explicit_options(
     profile_explicit: bool,
 ) -> Result<ProtectionRequest, Box<dyn std::error::Error>> {
     let is_new_style = has_new_style_flags(args);
+    validate_preset_channel_conflicts(args, level_explicit, profile_explicit, is_new_style)?;
 
+    let (legal_metadata, legal_dmi_override) = legal_metadata_with_dmi_constraint(args);
+
+    if args.metadata == Some(false) && legal_metadata.is_some() {
+        return Err(config_err(
+            "Cannot use --metadata false with legal metadata flags (--copyright-notice, --creator, etc.). Legal metadata requires metadata injection",
+        ));
+    }
+
+    let seed = args.seed;
+    let mac_key = resolve_key_input(&args.key, "STEGOEGGO_KEY")?;
+    let output_format: Option<ImageOutputFormat> = args.format.as_ref().map(|f| f.clone().into());
+
+    let (policy, channels) = if is_new_style {
+        build_new_style_request(args, &legal_metadata, legal_dmi_override)?
+    } else {
+        build_legacy_style_request(args, &legal_metadata, legal_dmi_override)?
+    };
+
+    validate_channels(args, &channels, &mac_key)?;
+    validate_runtime_options(args)?;
+
+    let notice = stegoeggo::RightsNotice::default();
+
+    let mut request =
+        stegoeggo::ProtectionRequest::new(notice, policy, channels).with_intensity(args.intensity);
+    if let Some(seed) = seed {
+        request = request.with_seed(seed);
+    }
+    if let Some(redundancy) = args.stego_redundancy {
+        request = request.with_stego_redundancy(redundancy);
+    }
+    request = request.with_jpeg_quality(args.jpeg_quality);
+
+    if let Some(fmt) = output_format {
+        request = request.with_output_format(fmt);
+    }
+    if args.progressive {
+        request = request.with_progressive_jpeg();
+    }
+    if let Some(meta) = legal_metadata {
+        request = request.with_legal_metadata(meta);
+    }
+    if let Some(key) = mac_key {
+        request = request.with_mac_key(key);
+    }
+
+    Ok(request)
+}
+
+fn validate_preset_channel_conflicts(
+    args: &ProtectArgs,
+    level_explicit: bool,
+    profile_explicit: bool,
+    is_new_style: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     if is_new_style
         && args.preset.is_some()
         && (level_explicit
@@ -149,69 +205,60 @@ pub(crate) fn build_protection_request_with_explicit_options(
         ));
     }
 
-    let (legal_metadata, legal_dmi_override) = build_legal_metadata(args);
+    Ok(())
+}
 
-    let legal_metadata = if let Some(ref dmi_arg) = args.dmi {
-        if matches!(dmi_arg, DmiArg::ProhibitedConstraints) {
-            if args.ai_constraints.is_none() && args.rights_url.is_none() {
-                match legal_metadata {
-                    Some(meta) => {
-                        Some(meta.with_ai_constraints("Text and data mining rights reserved"))
-                    }
-                    None => {
-                        let mut meta = stegoeggo::LegalMetadata::default();
-                        meta = meta.with_ai_constraints("Text and data mining rights reserved");
-                        Some(meta)
-                    }
-                }
-            } else {
-                legal_metadata
-            }
-        } else {
-            legal_metadata
-        }
+fn legal_metadata_with_dmi_constraint(
+    args: &ProtectArgs,
+) -> (Option<stegoeggo::LegalMetadata>, Option<DmiValue>) {
+    let (legal_metadata, dmi_override) = build_legal_metadata(args);
+    let needs_constraints = matches!(args.dmi.as_ref(), Some(DmiArg::ProhibitedConstraints))
+        && args.ai_constraints.is_none()
+        && args.rights_url.is_none();
+    let legal_metadata = if needs_constraints {
+        let meta = legal_metadata.unwrap_or_default();
+        Some(meta.with_ai_constraints("Text and data mining rights reserved"))
     } else {
         legal_metadata
     };
+    (legal_metadata, dmi_override)
+}
 
-    if args.metadata == Some(false) && legal_metadata.is_some() {
-        return Err(config_err(
-            "Cannot use --metadata false with legal metadata flags (--copyright-notice, --creator, etc.). Legal metadata requires metadata injection",
-        ));
-    }
-
-    let seed = args.seed;
-
-    let mac_key = resolve_key_input(&args.key, "STEGOEGGO_KEY")?;
-
-    let output_format: Option<ImageOutputFormat> = args.format.as_ref().map(|f| f.clone().into());
-
-    let (policy, channels) = if is_new_style {
-        build_new_style_request(args, &legal_metadata, legal_dmi_override)?
-    } else {
-        build_legacy_style_request(args, &legal_metadata, legal_dmi_override)?
-    };
-
+fn validate_channels(
+    args: &ProtectArgs,
+    channels: &ProtectionChannels,
+    mac_key: &Option<Vec<u8>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     if args.metadata == Some(false) && channels.rights_metadata {
         return Err(config_err(
             "Cannot use --metadata false with a preset/channel selection that injects rights metadata; omit --metadata false or choose a metadata-free configuration",
         ));
     }
 
-    if matches!(channels.authentication, stegoeggo::AuthenticationMode::Hmac) && mac_key.is_none() {
+    if matches!(
+        &channels.authentication,
+        stegoeggo::AuthenticationMode::Hmac
+    ) && mac_key.is_none()
+    {
         return Err(config_err(
             "HMAC authentication requires a key (--key hex, --key @file, --key -, or env STEGOEGGO_KEY)",
         ));
     }
 
-    if matches!(channels.authentication, stegoeggo::AuthenticationMode::Hmac)
-        && matches!(channels.hidden_marker, HiddenMarkerMode::Disabled)
+    if matches!(
+        &channels.authentication,
+        stegoeggo::AuthenticationMode::Hmac
+    ) && matches!(&channels.hidden_marker, HiddenMarkerMode::Disabled)
     {
         return Err(config_err(
             "HMAC authentication requires a non-disabled hidden marker (--hidden-marker best-effort)",
         ));
     }
 
+    Ok(())
+}
+
+fn validate_runtime_options(args: &ProtectArgs) -> Result<(), Box<dyn std::error::Error>> {
     if !args.intensity.is_finite() {
         return Err(config_err(format!(
             "--intensity must be finite, got {}",
@@ -224,14 +271,6 @@ pub(crate) fn build_protection_request_with_explicit_options(
             args.intensity
         )));
     }
-    let notice = stegoeggo::RightsNotice::default();
-
-    let mut request =
-        stegoeggo::ProtectionRequest::new(notice, policy, channels).with_intensity(args.intensity);
-    if let Some(seed) = seed {
-        request = request.with_seed(seed);
-    }
-
     if let Some(redundancy) = args.stego_redundancy {
         if !(1..=10).contains(&redundancy) {
             return Err(config_err(format!(
@@ -239,50 +278,30 @@ pub(crate) fn build_protection_request_with_explicit_options(
                 redundancy
             )));
         }
-        request = request.with_stego_redundancy(redundancy);
     }
-
     if !(1..=100).contains(&args.jpeg_quality) {
         return Err(config_err(format!(
             "--jpeg-quality must be between 1 and 100, got {}",
             args.jpeg_quality
         )));
     }
-    request = request.with_jpeg_quality(args.jpeg_quality);
-
     if args.jobs == 0 {
         return Err(config_err(
             "--jobs must be at least 1; 0 would silently fall back to sequential processing",
         ));
     }
-
-    if let Some(fmt) = output_format {
-        request = request.with_output_format(fmt);
-    }
-    if args.progressive {
-        request = request.with_progressive_jpeg();
-    }
-    if let Some(meta) = legal_metadata {
-        request = request.with_legal_metadata(meta);
-    }
-    if let Some(key) = mac_key {
-        request = request.with_mac_key(key);
-    }
-
-    Ok(request)
+    Ok(())
 }
 
 #[allow(deprecated)]
 fn build_new_style_request(
     args: &ProtectArgs,
-    _legal_metadata: &Option<stegoeggo::LegalMetadata>,
+    legal_metadata: &Option<stegoeggo::LegalMetadata>,
     legal_dmi_override: Option<DmiValue>,
 ) -> Result<(RightsPolicy, ProtectionChannels), Box<dyn std::error::Error>> {
     let mut policy = args.rights_policy.map(RightsPolicy::from);
     if policy.is_none() && legal_dmi_override.is_none() {
-        // A channel flag is not a policy expression. With no explicit policy
-        // source, fall back to the documented level default so adding stego or
-        // selecting a preset can never silently clear the rights policy.
+        // Keep the level default when no explicit policy is set so channel flags cannot clear it.
         policy = resolve_legacy_dmi(args, ProtectionLevel::from(args.level.clone()))
             .map(RightsPolicy::from_dmi_value);
     }
@@ -341,7 +360,7 @@ fn build_new_style_request(
             .unwrap_or(stegoeggo::AuthenticationMode::None);
 
         let mut rights_metadata = policy != RightsPolicy::Unspecified
-            || _legal_metadata.is_some()
+            || legal_metadata.is_some()
             || !matches!(hidden, HiddenMarkerMode::Disabled);
 
         if args.legal_claims {
@@ -385,7 +404,7 @@ fn resolve_legacy_dmi(args: &ProtectArgs, level: ProtectionLevel) -> Option<DmiV
 #[allow(deprecated)]
 fn build_legacy_style_request(
     args: &ProtectArgs,
-    _legal_metadata: &Option<stegoeggo::LegalMetadata>,
+    legal_metadata: &Option<stegoeggo::LegalMetadata>,
     legal_dmi_override: Option<DmiValue>,
 ) -> Result<(RightsPolicy, ProtectionChannels), Box<dyn std::error::Error>> {
     let protection_level = ProtectionLevel::from(args.level.clone());
@@ -411,7 +430,7 @@ fn build_legacy_style_request(
     };
 
     let mut rights_metadata = !matches!(protection_level, ProtectionLevel::Disabled);
-    if let Some(meta) = _legal_metadata {
+    if let Some(meta) = legal_metadata {
         if meta.has_content() {
             rights_metadata = true;
         }

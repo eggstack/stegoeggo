@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
-"""Keep the published target/asset matrix aligned across release surfaces.
+"""Keep the published target/asset matrix aligned with the Eggpack config.
 
-Eggpack is producer authority since Release-Distribution M002: the canonical
-target set, asset names, and checksum sidecars come from
-`release/eggpack/distribution.toml`, and the checked-in release workflow is
-generated from that configuration (drift-guarded by CI running
-`eggpack ci check` at the pinned tool revision). This script therefore
-compares product mappings against the Eggpack configuration instead of
-duplicating producer facts, and retains only stegoeggo-owned invariants.
+Producer facts come from `release/eggpack/distribution.toml`; this script
+checks only stegoeggo-owned invariants.
 """
 from pathlib import Path
 import json

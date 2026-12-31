@@ -35,8 +35,6 @@ fn legal_full() -> LegalMetadata {
         .with_web_statement_of_rights("https://example.com/rights")
 }
 
-// ── Container preservation ──────────────────────────────────────────────────
-
 #[test]
 fn png_idat_preserved_through_metadata_only() {
     let base = make_test_image_png(64, 64);
@@ -116,8 +114,6 @@ fn webp_payload_preserved_through_metadata_injection() {
         "WebP out2 should decode"
     );
 }
-
-// ── Hidden-marker fallback and reporting ────────────────────────────────────
 
 #[test]
 fn hidden_marker_disabled_metadata_only() {
@@ -206,8 +202,6 @@ fn progressive_jpeg_metadata_only_fallback() {
     let report = verify_legal_notice(&out, b"");
     assert_eq!(report.copyright_holder(), Some("Progressive Fallback"));
 }
-
-// ── API equivalence ─────────────────────────────────────────────────────────
 
 #[test]
 fn legacy_and_request_api_equivalent_semantics() {
@@ -369,8 +363,6 @@ fn pixel_only_api_does_not_inject_metadata() {
         "pixel-only API should not inject metadata"
     );
 }
-
-// ── Phase 4.3: Authentication distinctions ───────────────────────────────────
 
 #[test]
 fn auth_crc_best_effort_marker_verified() {
@@ -544,8 +536,6 @@ fn auth_marker_fallback_on_unsupported_jpeg() {
     assert_eq!(report.copyright_holder(), Some("Fallback Auth Holder"));
     assert_eq!(report.dmi(), Some(DmiValue::ProhibitedAiMlTraining));
 }
-
-// ── Phase 3.3: PreserveExisting and FailOnConflict ──────────────────────────
 
 #[test]
 fn preserve_existing_does_not_overwrite_protected_seed() {
@@ -765,8 +755,6 @@ fn preserve_existing_cross_format_webp() {
         "WebP PreserveExisting output should decode"
     );
 }
-
-// ── Phase 5.2: CLI equivalence ──────────────────────────────────────────────
 
 #[test]
 fn cli_dmi_flag_matches_api_dmi_value() {

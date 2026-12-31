@@ -1,8 +1,4 @@
 //! Error types for the stegoeggo library.
-//!
-//! This module defines the custom error types used throughout the library
-//! for handling various failure modes including image decoding/encoding errors,
-//! metadata issues, variant handling, and cryptographic operations.
 
 use image::ImageError;
 use thiserror::Error;
@@ -29,21 +25,12 @@ impl From<StegoError> for Error {
             StegoError::FrameChecksumMismatch => Error::PayloadVerification(e.to_string()),
             StegoError::ResourceLimitExceeded(msg) => Error::ResourceLimitExceeded(msg.clone()),
             StegoError::EmptyCarrier => Error::Steganography(e.to_string()),
-            // `StegoError` is `#[non_exhaustive]`, so a wildcard arm is
-            // required across the crate boundary. Variants added by the
-            // carrier in a later 0.x release degrade to `Steganography`
-            // until this mapping is updated.
             _ => Error::Steganography(e.to_string()),
         }
     }
 }
 
 /// Error type for all stegoeggo operations.
-///
-/// This enum captures failure modes from image decoding/encoding,
-/// metadata operations, steganographic embedding/extraction, and
-/// cryptographic verification. All variants are non-exhaustive to
-/// allow adding new error cases in future minor releases.
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum Error {
@@ -71,9 +58,7 @@ pub enum Error {
     #[error("Configuration error: {0}")]
     Config(String),
 
-    /// Wraps `image::ImageError` directly. Prefer `ImageDecode`/`ImageEncode`
-    /// for application-level context; this variant is used when the error
-    /// originates from `image` crate internals without additional wrapping.
+    /// An error originating directly from the `image` crate.
     #[error("Image error: {0}")]
     Image(#[from] ImageError),
 
@@ -82,11 +67,6 @@ pub enum Error {
     Steganography(String),
 
     /// The carrier has insufficient capacity for the requested payload.
-    /// Preserves the structured `required`/`available` counts from
-    /// [`StegoError::InsufficientCapacity`] so callers can distinguish
-    /// capacity failures from other steganography errors programmatically.
-    /// (`StegoError::ResourceLimitExceeded` carries only a free-form message
-    /// and maps to [`Error::ResourceLimitExceeded`].)
     #[error("Insufficient capacity: need {required} carrier units, have {available}")]
     InsufficientCapacity {
         /// Required capacity in carrier units.
@@ -171,12 +151,6 @@ pub enum Error {
     },
 
     /// A carrier resource limit was exceeded during parsing or allocation.
-    ///
-    /// Preserves the distinct carrier condition reported by
-    /// [`StegoError::ResourceLimitExceeded`] (for example carrier dimension or
-    /// payload-length overflow) instead of flattening it into
-    /// [`Error::Config`]. Unlike the structured limit variants, the carrier
-    /// reports only a free-form description, so the condition stays a message.
     #[error("Carrier resource limit exceeded: {0}")]
     ResourceLimitExceeded(String),
 
@@ -212,9 +186,7 @@ mod tests {
 
     #[test]
     fn unsupported_container_variants_map_to_invalid_format() {
-        // "This container cannot be embedded into" is a format problem, not
-        // a steganography problem. Reporting it as `Steganography` sent
-        // callers down the wrong error path.
+        // A container-format failure must not be reported as steganography.
         for stego_err in [
             StegoError::UnsupportedJpeg(JpegUnsupportedReason::Progressive),
             StegoError::UnsupportedWebP(WebpUnsupportedReason::Animated),

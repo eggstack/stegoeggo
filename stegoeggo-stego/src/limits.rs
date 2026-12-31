@@ -12,20 +12,7 @@ fn default_max_frame_bytes() -> usize {
     crate::frame::MAX_FRAME_PAYLOAD + crate::frame::FRAME_HEADER_SIZE
 }
 
-/// Bounded untrusted-input contract for generic carrier operations.
-///
-/// Carrier-owned limits over encoded-input size, JPEG segment structure,
-/// decoded dimensions/pixels, framed-payload size, and tiled-search extent.
-/// All fields are private with getters and a builder so the type can evolve
-/// semver-safely. Limit failures map to
-/// [`StegoError::ResourceLimitExceeded`] without exposing secret or input
-/// bytes.
-///
-/// Defaults preserve current one-shot behavior for ordinary inputs while
-/// bounding adversarial amplification: 100 MiB input, 16384×16384
-/// dimensions/pixels, 256 JPEG segments of at most 65535 bytes each, framed
-/// totals up to 16 MiB plus the 11-byte header, and at most
-/// [`crate::types::MAX_TILED_ORIGINS`] tiled origins.
+/// Bounded untrusted-input contract for generic carrier operations. Defaults: 100 MiB input, 16384² dimensions/pixels, 256 JPEG segments of 65535 bytes, 16 MiB frames, and `MAX_TILED_ORIGINS` tiled origins; limit failures map to [`StegoError::ResourceLimitExceeded`].
 #[derive(Debug, Clone)]
 pub struct CarrierLimits {
     max_input_bytes: usize,

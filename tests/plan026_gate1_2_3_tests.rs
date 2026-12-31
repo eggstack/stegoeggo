@@ -1,17 +1,8 @@
-//! Tests for Plan 026: payload extraction, verification, and resource-limit closure.
-//!
-//! Covers Gate 1.5 (payload tests), Gate 2.7 (detached verification), and
-//! Gate 3.5 (fail-before-work tests).
-
 use stegoeggo::resource_limits::ResourceLimits;
 use stegoeggo::{
     encode_image, process_image_bytes, process_image_bytes_with_warnings, verify_image_bytes,
     ImageOutputFormat, ProtectionContext, ProtectionLevel, VerificationStatus,
 };
-
-// ---------------------------------------------------------------------------
-// Gate 1.5: Payload extraction and channel-flag tests
-// ---------------------------------------------------------------------------
 
 fn textured_image(w: u32, h: u32) -> image::DynamicImage {
     image::DynamicImage::ImageRgb8(image::ImageBuffer::from_fn(w, h, |x, y| {
@@ -123,8 +114,6 @@ fn v3_hmac_tiled_jpeg_extraction() {
     )
     .unwrap();
 
-    // Tiled JPEG + HMAC: the non-tiled DCT path should still find the payload
-    // since the tile embedding also writes to the full DCT coefficient space.
     let stego = stegoeggo::SteganographyProtector::new();
     let status = stego.verify_payload_from_bytes_with_key(&protected, b"tile-hmac-key-test!");
     assert_ne!(
@@ -228,10 +217,6 @@ fn v3_fits_but_legacy_v2_window_does_not() {
     let status = verify_image_bytes(&protected, &[]);
     assert_eq!(status, VerificationStatus::Verified);
 }
-
-// ---------------------------------------------------------------------------
-// Gate 2.7: Detached-manifest verification tests
-// ---------------------------------------------------------------------------
 
 #[cfg(all(feature = "signatures", feature = "detached-manifest"))]
 mod detached_tests {
@@ -691,10 +676,6 @@ mod detached_tests {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Gate 3.5: Fail-before-work tests
-// ---------------------------------------------------------------------------
-
 #[test]
 fn metadata_only_rejects_oversized_input() {
     let limits = ResourceLimits::builder().max_input_bytes(100).build();
@@ -984,10 +965,6 @@ fn resource_usage_display_format() {
     assert!(s.contains("256"));
     assert!(s.contains("3"));
 }
-
-// ---------------------------------------------------------------------------
-// Plan 031 Phase 1: Three-stage v3 extraction adversarial tests
-// ---------------------------------------------------------------------------
 
 #[test]
 fn v3_non_tiled_lsb_uses_prefix_header_exact_payload() {

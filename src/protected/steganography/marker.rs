@@ -1,18 +1,6 @@
-//! Current StegoEggo application-marker construction.
-
 use super::*;
 
 impl SteganographyProtector {
-    /// Generates the steganography payload containing protection metadata.
-    ///
-    /// The payload uses the v3 wire format with a TLV header:
-    /// - Magic bytes (3 bytes: 0x53 0x45 0x03)
-    /// - Protection level byte
-    /// - Seed (8 bytes, little-endian)
-    /// - Intensity (2 bytes, scaled by 100)
-    /// - Flags and extension count
-    /// - Optional TLV extensions
-    /// - Authentication tag (HMAC-SHA256 truncated, or CRC32 + ECC)
     pub(crate) fn generate_payload(
         &self,
         emission: &PayloadEmissionContext,
@@ -67,11 +55,6 @@ impl SteganographyProtector {
         emission: &PayloadEmissionContext,
         mac_key: Option<&[u8]>,
     ) -> crate::Result<Vec<u8>> {
-        if !emission.extensions.is_empty() || emission.key_id.is_some() {
-            return Err(crate::Error::Config(
-                "V3 writer does not emit extensions or key IDs".to_string(),
-            ));
-        }
         let intensity_val = (intensity * 100.0).round().clamp(0.0, 100.0) as u16;
         let content_hash_8 = content_hash
             .map(|h| {
@@ -82,8 +65,8 @@ impl SteganographyProtector {
             .unwrap_or([0u8; 8]);
         let has_mac = emission.has_mac();
         let flags = crate::payload_v3::types::PayloadFlags {
-            has_extensions: !emission.extensions.is_empty(),
-            has_key_id: emission.key_id.is_some(),
+            has_extensions: false,
+            has_key_id: false,
             tiled: emission.tiled,
             progressive_jpeg: emission.progressive_output,
             critical_extension: false,
@@ -126,11 +109,6 @@ impl SteganographyProtector {
         Ok(buf)
     }
 
-    /// Test-only wrapper: generate payload from a [`ProtectionContext`].
-    ///
-    /// Derives the emission context from the context's fields. For tests
-    /// that call `generate_payload` directly rather than through the
-    /// pipeline.
     #[cfg(test)]
     pub(crate) fn generate_payload_from_ctx(&self, ctx: &ProtectionContext) -> Vec<u8> {
         self.generate_payload_for_context(ctx)
@@ -138,9 +116,6 @@ impl SteganographyProtector {
     }
 
     /// Generate the V3 stego payload for a given context.
-    ///
-    /// Exposed for testing channel flags and payload structure without
-    /// requiring a full image embed/extract cycle.
     #[doc(hidden)]
     pub fn generate_payload_for_context(&self, ctx: &ProtectionContext) -> crate::Result<Vec<u8>> {
         let embed_path = if ctx.is_tile_mode_enabled() {

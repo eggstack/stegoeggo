@@ -601,9 +601,6 @@ fn test_resource_limits_rejects_oversized_input() {
 
 #[test]
 fn test_caller_dimension_limits_reach_the_binding_check() {
-    // The caller's `ResourceLimits` used to be checked for input size and then
-    // dropped, so an image over the caller's own dimension limit was decoded
-    // and its dimensions still bound successfully.
     use stegoeggo::ResourceLimits;
 
     let mut image_bytes = Vec::new();
@@ -818,11 +815,9 @@ fn test_trust_metadata_is_informational_only() {
         certificate_chain: None,
     });
 
-    // TrustNone should NOT trust even though trust_metadata.trusted = true
     let result = verify_detached_manifest(&image_bytes, &manifest, &TrustPolicy::TrustNone);
     assert!(!result.report.signatures()[0].trusted());
 
-    // TrustKeys with the correct key SHOULD trust, regardless of trust_metadata
     let result = verify_detached_manifest(
         &image_bytes,
         &manifest,
@@ -863,7 +858,6 @@ fn test_invalid_json_fails_parsing() {
 fn test_trust_metadata_not_present_reported() {
     let (manifest, image_bytes, _) = make_signed_manifest();
     let result = verify_detached_manifest(&image_bytes, &manifest, &TrustPolicy::TrustNone);
-    // trust_metadata is None, so the report trust should have default values
     assert!(!result.report.trust().trusted());
 }
 
@@ -987,7 +981,6 @@ mod trust_verifying_key_tests {
         let key_b = SigningKey::from_bytes([0xBB; 32], b"key-b-id".to_vec()).unwrap();
         let vk_a = key_a.verifying_key();
 
-        // Manifest stores B's public bytes under A's key ID.
         let manifest = build_manifest(
             &claim,
             &key_a,
@@ -1009,10 +1002,8 @@ mod trust_verifying_key_tests {
             },
         );
 
-        // Signature is cryptographically valid (signed with A's private key).
         assert!(result.report.signatures()[0].cryptographically_valid());
         assert!(result.report.signatures()[0].key_id_matched());
-        // But key material does NOT match — manifest has B's bytes.
         assert!(!result.report.signatures()[0].key_material_matched());
         assert!(!result.report.signatures()[0].trusted());
         assert_eq!(
@@ -1030,8 +1021,6 @@ mod trust_verifying_key_tests {
         let key_b = SigningKey::from_bytes([0xBB; 32], b"key-b-id".to_vec()).unwrap();
         let vk_a = key_a.verifying_key();
 
-        // Manifest stores A's public bytes under A's key ID, but signature
-        // is made with B's private key.
         let manifest = build_manifest(&claim, &key_b, b"key-a-id", b"key-a-id", vk_a.as_bytes());
 
         let trusted = vec![TrustedVerifyingKey {
@@ -1064,7 +1053,6 @@ mod trust_verifying_key_tests {
 
         let manifest = build_manifest(&claim, &key_a, b"key-a-id", b"key-a-id", vk_a.as_bytes());
 
-        // Caller supplies wrong key under the same key ID.
         let trusted = vec![TrustedVerifyingKey {
             key_id: b"key-a-id".to_vec(),
             key: key_wrong.verifying_key(),
@@ -1093,7 +1081,6 @@ mod trust_verifying_key_tests {
         let claim_bytes = claim.canonical_bytes();
         let sig_bytes = key_a.sign(&claim_bytes);
 
-        // Manifest has public key entry — caller-owned key is used directly.
         let manifest = DetachedManifest::new(claim.clone())
             .with_signature(SignatureRecord {
                 algorithm: "ed25519".to_string(),
@@ -1161,7 +1148,6 @@ mod trust_verifying_key_tests {
         assert!(!sig.key_material_matched());
         assert!(!sig.trusted());
 
-        // JSON serialization must include key_material_matched.
         let json = serde_json::to_string(&result.report).unwrap();
         assert!(json.contains("key_material_matched"));
         assert!(json.contains("false"));
@@ -1176,11 +1162,8 @@ mod trust_verifying_key_tests {
         let key_b = SigningKey::from_bytes([0xBB; 32], b"key-b-id".to_vec()).unwrap();
         let vk_a = key_a.verifying_key();
 
-        // Manifest stores A's public bytes under A's key ID (correct).
         let manifest = build_manifest(&claim, &key_a, b"key-a-id", b"key-a-id", vk_a.as_bytes());
 
-        // Key-ID-only trust: trusted because key ID matches and signature
-        // verifies with the manifest's key bytes.
         let key_id_result = verify_detached_manifest(
             image_bytes,
             &manifest,
@@ -1190,9 +1173,6 @@ mod trust_verifying_key_tests {
         assert!(key_id_result.report.signatures()[0].trusted());
         assert!(key_id_result.report.signatures()[0].key_material_matched());
 
-        // Caller-key trust with B's key under A's ID: NOT trusted because
-        // the caller-owned key bytes (B) don't match the manifest's bytes (A),
-        // even though the key ID matches.
         let trusted = vec![TrustedVerifyingKey {
             key_id: b"key-a-id".to_vec(),
             key: key_b.verifying_key(),
@@ -1234,14 +1214,12 @@ mod trust_verifying_key_tests {
             })
             .unwrap();
 
-        // Add a conflicting public key entry under the same key ID.
         manifest.public_keys.push(PublicKeyEntry {
             key_id: b"key-a-id".to_vec(),
             algorithm: "ed25519".to_string(),
             key_bytes: hex::encode(key_a.public_key_bytes()),
         });
 
-        // Validation should reject duplicate key IDs.
         let validation = manifest.validate();
         assert!(validation.is_err(), "duplicate key IDs must be rejected");
 
@@ -1258,7 +1236,6 @@ mod trust_verifying_key_tests {
             },
         );
 
-        // Manifest is structurally invalid due to duplicate key IDs.
         assert!(!result.manifest_valid);
         assert_eq!(
             result.overall_status(),
@@ -1307,7 +1284,6 @@ mod trust_verifying_key_tests {
             key: vk_a.clone(),
         }];
 
-        // Tiny limit should reject before verification.
         let limits = ResourceLimits::builder()
             .max_input_bytes(image_bytes.len() - 1)
             .build();

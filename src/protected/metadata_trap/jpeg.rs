@@ -187,7 +187,6 @@ impl super::RightsMetadataProtector {
             let Some(next) = pos.checked_add(6).and_then(|p| p.checked_add(val_len)) else {
                 break;
             };
-            // Guard against non-advancing cursors on degenerate inputs.
             if next <= pos {
                 break;
             }
@@ -413,8 +412,6 @@ impl super::RightsMetadataProtector {
         Ok(output)
     }
 
-    /// Injects all DMI markers: EXIF, IPTC-IIM, XMP, structured COM, and text comments.
-    /// This ensures maximum compatibility across different image processing systems.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn inject_all_dmi_markers(
         &self,
@@ -476,25 +473,14 @@ impl super::RightsMetadataProtector {
         Ok(marker)
     }
 
-    /// Creates an EXIF APP1 marker (0xFFE1) with DMI data in UserComment tag.
-    /// Includes a valid minimal TIFF structure so EXIF parsers can locate the tag.
-    ///
-    /// Structure:
-    /// - APP1 marker (0xFFE1) + length
-    /// - "Exif\0\0" prefix
-    /// - TIFF header: byte order "II" (little-endian) + magic 42 + IFD0 offset (8)
-    /// - IFD0: 1 entry for UserComment (tag 0x9286)
-    /// - UserComment data: ASCII charset identifier (8 bytes) + text
     pub(super) fn create_jpeg_exif_marker(exif_data: &[u8]) -> Result<Vec<u8>> {
         let tiff_prefix = b"Exif\x00\x00";
 
-        // TIFF header: "II" (little-endian) + magic 42 + IFD0 offset
         let mut tiff_header = Vec::with_capacity(8);
         tiff_header.extend_from_slice(b"II"); // byte order
         tiff_header.extend_from_slice(&42u16.to_le_bytes()); // magic
         tiff_header.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset
 
-        // IFD0: entry count (1) + one entry for UserComment (12 bytes)
         let mut ifd = Vec::with_capacity(14);
         ifd.extend_from_slice(&1u16.to_le_bytes()); // entry count
         ifd.extend_from_slice(&0x9286u16.to_le_bytes()); // tag: UserComment
@@ -506,8 +492,6 @@ impl super::RightsMetadataProtector {
             ))
         })?;
         ifd.extend_from_slice(&count.to_le_bytes()); // count
-                                                     // Value: if <= 4 bytes, stored inline (padded to 4);
-                                                     // otherwise offset from TIFF start = 8 (header) + 2 (count) + 12 (entry) = 22.
         if exif_data.len() <= 4 {
             let mut inline = [0u8; 4];
             inline[..exif_data.len()].copy_from_slice(exif_data);
@@ -534,13 +518,9 @@ impl super::RightsMetadataProtector {
         Ok(marker)
     }
 
-    /// Creates an IPTC-IIM APP13 marker (0xFFED) containing DMI data.
-    /// Wraps the IPTC data in a valid Photoshop resource envelope:
-    /// "Photoshop 3.0\0" + Resource ID (0x0404) + Pascal string + data size + data.
     pub(super) fn create_jpeg_iptc_marker(iptc_data: &[u8]) -> Result<Vec<u8>> {
         let photoshop_id = b"Photoshop 3.0\0";
 
-        // Photoshop resource envelope
         let mut resource = Vec::new();
         resource.extend_from_slice(&0x0404u16.to_be_bytes()); // Resource ID: IPTC-IIM
         resource.push(0x00); // Pascal string length (0 = empty)

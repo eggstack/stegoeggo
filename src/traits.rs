@@ -1,10 +1,4 @@
 //! Core traits for the protection system.
-//!
-//! This module defines the fundamental trait that all protectors must implement:
-//! - [`Protector`] - Main trait for applying protection to images
-//!
-//! Implementors of this trait can be composed in a pipeline to apply
-//! multiple layers of protection to images.
 
 use crate::error::Result;
 use crate::types::{ImageOutputFormat, ProtectionContext, ProtectionLevel, DEFAULT_OUTPUT_FORMAT};
@@ -13,27 +7,15 @@ use image::ImageEncoder;
 use std::borrow::Cow;
 
 /// Strategy trait for image protection.
-///
-/// All protection strategies implement this trait. The pipeline selects
-/// the appropriate protector based on the requested [`ProtectionLevel`].
 pub trait Protector: Send + Sync {
-    /// Apply protection to an image, returning either the original (borrowed)
-    /// or a new owned image.
-    ///
-    /// Some protectors (e.g., [`RightsMetadataProtector`](crate::RightsMetadataProtector))
-    /// operate at the byte level only and their `apply()` may return the image
-    /// unchanged. For full protection, callers should use
-    /// [`apply_bytes`](Self::apply_bytes).
+    /// Apply protection to an image, returning either the original or a new image.
     fn apply<'a>(
         &self,
         img: &'a DynamicImage,
         ctx: &ProtectionContext,
     ) -> Result<Cow<'a, DynamicImage>>;
 
-    /// Apply protection to raw image bytes.
-    ///
-    /// Default implementation decodes, calls [`apply`](Self::apply), and re-encodes.
-    /// Override for byte-level optimizations (e.g., JPEG DCT fast path).
+    /// Apply protection to raw image bytes, decoding and re-encoding by default.
     fn apply_bytes(&self, img_bytes: &[u8], ctx: &ProtectionContext) -> Result<Vec<u8>> {
         if !self.modifies_pixels() {
             return Ok(img_bytes.to_vec());
@@ -92,14 +74,11 @@ pub trait Protector: Send + Sync {
     fn estimated_latency_ms(&self) -> u32;
 
     /// Returns true if this protector modifies pixel data.
-    /// When false, `apply_bytes` returns the input unchanged.
     fn modifies_pixels(&self) -> bool {
         true
     }
 
     /// Returns true if this protector only operates at the byte level.
-    /// When true, `apply()` may return the image unchanged, and callers
-    /// should use `apply_bytes()` for full protection.
     fn requires_bytes_level(&self) -> bool {
         false
     }

@@ -8,7 +8,7 @@ Fast check (mirrors required CI — run this before committing):
 ```bash
 ./scripts/check.sh
 ```
-Individual steps: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo check -p stegoeggo --no-default-features`, `cargo test --workspace --exclude stegoeggo-fuzz --all-features`, `./scripts/check-docs-contract.sh` (also run by `check.sh`; keeps installer URL, canonical commands, and release-target wording aligned).
+Individual steps: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo check -p stegoeggo --no-default-features`, `cargo test --workspace --exclude stegoeggo-fuzz --all-features`, `./scripts/check-docs-contract.sh` (keeps installer URL, canonical commands, and release-target wording aligned), `./scripts/check-comment-style.sh` (enforces the comment house style). All also run by `check.sh`.
 
 - Single test: `cargo test --workspace --exclude stegoeggo-fuzz --all-features -- <name>`
 - Pre-release (local only, never publishes): `./scripts/release-check.sh [--allow-dirty] [--stage=pre|root|cli]`
@@ -31,7 +31,9 @@ Individual steps: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-
 - `fuzz/` — 12 harnesses, `cargo-fuzz` + nightly only, excluded from workspace tests.
 - `bindings/{c,node,python}/` — three FFI leaf crates, each its own nested `[workspace]`, `publish = false`, **excluded from the root workspace** (`exclude = ["bindings"]`). All pin `stegoeggo = "=0.4.2"` with `default-features = false` and force `panic = "unwind"` in dev and release. `check.sh` never builds them. See the Bindings section.
 
-Toolchain is stable, MSRV 1.89 (`rust-toolchain.toml`, `rust-version` in root + carrier + CLI manifests). Rustfmt: 4-space indent, max width 100. `#![forbid(unsafe_code)]` in the root and carrier crates only — the FFI leaves are inherently `unsafe` and must not inherit the attribute. No code comments unless asked. `#[must_use]` on builders.
+Toolchain is stable, MSRV 1.89 (`rust-toolchain.toml`, `rust-version` in root + carrier + CLI manifests). Rustfmt: 4-space indent, max width 100. `#![forbid(unsafe_code)]` in the root and carrier crates only — the FFI leaves are inherently `unsafe` and must not inherit the attribute. `#[must_use]` on builders.
+
+**Comment style:** minimal, why-only comments. Public items keep one concise doc sentence (or the tiny detail semantics need); internal code only gets a comment for a non-derivable invariant/constraint or a short protocol link. No planning references (`Plan NNN`, `Phase`, `Release N`, `M0xx`, `plans/`, ADRs), section banners, or TODO/FIXME markers; inline blocks cap at 3 lines and doc blocks at 16. Replace or delete stale comments instead of appending. Guard: `./scripts/check-comment-style.sh` (in `check.sh`); full rules in `.skills/stegoeggo-conventions/SKILL.md#comment-style`.
 
 ## Canonical API
 
@@ -142,4 +144,4 @@ it again.
 
 Durable session learnings that are not yet in `AGENTS.md`, skills, or `architecture/` go in `AGENTS.override.md`; promote them to those canonical locations when they stabilize, then remove them there.
 
-**Keeping docs honest.** Counts in these files go stale. Before repeating a number (architecture files, test files, workflows, enum variants, exported symbols), re-verify it against the tree — the re-verification commands are tabulated in `.skills/stegoeggo-conventions/SKILL.md`. `scripts/check-docs-contract.sh` enforces the installer/command/target wording contract on the required CI path, but it does **not** check counts or API claims; those are on you.
+**Keeping docs honest.** Counts in these files go stale. Before repeating a number (architecture files, test files, workflows, enum variants, exported symbols), re-verify it against the tree — the re-verification commands are tabulated in `.skills/stegoeggo-conventions/SKILL.md`. `scripts/check-docs-contract.sh` enforces the installer/command/target wording contract on the required CI path and `scripts/check-comment-style.sh` enforces the comment house style; neither checks counts or API claims — those are on you.

@@ -1,52 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Generic image steganography carriers.
-//!
-//! The default API is intentionally small: callers can use the public LSB,
-//! JPEG, and framed-payload modules without depending on codec implementation
-//! details.
-//!
-//! # Stable public API
-//!
-//! The default public surface is operation-level:
-//!
-//! - [`lsb`] — pixel-domain LSB capacity, raw embed/extract, in-place embed,
-//!   framed convenience, and tiled crop-oriented operations.
-//! - [`pixels`] — borrowed packed/strided RGB/RGBA views ([`pixels::PixelView`],
-//!   [`pixels::PixelViewMut`]) sharing the LSB carrier core without an
-//!   `RgbaImage` conversion.
-//! - [`jpeg`] — encoded-JPEG DCT capacity, raw embed/extract, framed
-//!   convenience, tiled crop-oriented operations, support probing, and seed
-//!   hints.
-//! - [`prepared`] — opaque borrowed [`prepared::PreparedJpeg`] retaining one
-//!   coefficient decode across repeated generic JPEG operations.
-//! - [`limits`] — carrier-owned [`CarrierLimits`] bounding untrusted-input
-//!   parsing, dimensions, framed sizes, and tiled-search extent.
-//! - [`frame`] — self-describing framed payload with CRC32.
-//! - [`webp`] (feature `webp`, off by default) — still-lossless WebP
-//!   encoded-byte convenience over the LSB pixel carrier.
-//! - [`error`] — [`StegoError`], [`JpegUnsupportedReason`], and
-//!   [`WebpUnsupportedReason`].
-//! - [`CapacityReport`], [`EmbedReport`], [`InPlaceEmbedReport`],
-//!   [`Redundancy`] — structured reports and the validated redundancy
-//!   primitive.
-//!
-//! # What is intentionally NOT public
-//!
-//! The following private modules prove compile-fail when imported from
-//! outside the crate:
-//!
-//! ```compile_fail
-//! use stegoeggo_stego::jpeg_transcoder::JpegTranscoder;
-//! ```
-//!
-//! ```compile_fail
-//! use stegoeggo_stego::lsb_internal::stego_permutation_v2;
-//! ```
-//!
-//! The optional `application-support` feature exposes a narrow
-//! `application_support` module for the parent rights-protection crate. It
-//! stays `#[doc(hidden)]` and is not part of the default facade.
+//! Generic image steganography carriers: LSB, JPEG, framed, and optional WebP APIs.
 
 pub mod constants;
 pub mod error;
@@ -78,14 +32,7 @@ pub use types::{
     TileConfig, MAX_TILED_ORIGINS,
 };
 
-/// Capacity report for a carrier query.
-///
-/// Both fields are in **carrier units** that depend on the carrier family:
-/// - LSB: RGB carrier slots (one slot per non-alpha channel byte).
-/// - JPEG: eligible AC coefficients with `|coef| >= 2` after canonicalization.
-///
-/// The same unit applies to both `required` and `available` for a given
-/// use, so [`CapacityReport::is_sufficient`] is a direct comparison.
+/// Capacity report in carrier units: LSB RGB slots or JPEG AC coefficients with `|coef| >= 2`. `required` and `available` always use the same unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CapacityReport {
     /// Required capacity in carrier units.
@@ -102,45 +49,20 @@ impl CapacityReport {
     }
 }
 
-/// Report returned by embedding operations.
-///
-/// The `output` type parameter reflects the carrier domain:
-/// - `RgbaImage` for pixel-domain (LSB) carriers,
-/// - `Vec<u8>` for byte-stream (JPEG) carriers.
-///
-/// Capacity fields use the same carrier-specific units as
-/// [`CapacityReport`]. `payload_bytes` is the raw payload size in bytes
-/// placed in the carrier; for framed operations it includes the frame
-/// header and CRC32 overhead.
-///
-/// This is the recommended generic result surface for 0.x: public fields are
-/// frozen through 0.x (no new public fields will be added), evolution happens
-/// through additive helpers (`is_embedded` / `embedded` / `output` /
-/// `payload_bytes` / `required_capacity` / `available_capacity` /
-/// `actual_redundancy` plus `capacity` / `into_output` / `into_parts`), and
-/// failures are reported with [`StegoError`] instead of sentinel reports.
-/// At the v1 boundary the fields become private behind the same getters for
-/// semver-safe evolution.
+/// Report returned by embedding operations; failures use [`StegoError`], never sentinel reports. Capacity fields use [`CapacityReport`] units and `payload_bytes` includes frame overhead.
 #[derive(Debug, Clone)]
 pub struct EmbedReport<T = Vec<u8>> {
     /// Whether the payload was embedded.
     pub embedded: bool,
     /// The carrier output (image pixels or encoded JPEG bytes).
     pub output: T,
-    /// Payload size in bytes placed in the carrier (raw, or framed
-    /// header + payload when framed).
+    /// Payload size in bytes placed in the carrier (framed size when framed).
     pub payload_bytes: usize,
     /// Required capacity in carrier units.
     pub required_capacity: usize,
     /// Available capacity in carrier units.
     pub available_capacity: usize,
-    /// The actual redundancy level used for embedding (may differ from
-    /// the requested level if capacity was insufficient).
-    ///
-    /// Only meaningful when [`EmbedReport::is_embedded`] is `true`; zero is
-    /// the sentinel for "nothing was embedded" and is not a valid
-    /// [`Redundancy`](crate::Redundancy), so it must not be passed to an
-    /// extraction call.
+    /// Actual redundancy used; zero means nothing was embedded and is not valid for extraction.
     pub actual_redundancy: usize,
 }
 

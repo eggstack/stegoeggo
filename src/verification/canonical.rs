@@ -154,7 +154,32 @@ pub(crate) fn verify_canonical_with_limits(
     mac_key: &[u8],
     limits: &ResourceLimits,
 ) -> CanonicalFacts {
-    let (
+    let RightsExtraction {
+        fields,
+        mut channels,
+        seed,
+        dmi,
+        tdm_reserved,
+        canonical_dmi,
+        legacy_dmi,
+        rights_signal_kind: rights_signal_kind_opt,
+        rights_scan_limited,
+    } = extract_rights(img_bytes, limits);
+
+    let has_notice = notice_present(&fields, dmi);
+    let stego = evaluate_stego_outcome(img_bytes, mac_key, limits);
+    record_stego_channel(&mut channels, img_bytes, stego.stego_status);
+
+    let hmac_expected = stego
+        .raw_payload
+        .as_ref()
+        .is_some_and(|raw| is_hmac_payload(raw));
+    let auth = evaluate_authentication(stego.outcome_kind, hmac_expected);
+    let has_stego = stego.stego_status == VerificationStatus::Verified;
+    let evidence_strength = evidence_strength_for(has_notice, has_stego, auth.authenticated);
+    let marker_source = marker_source_for_version(stego.payload_version);
+    let rights = build_rights_verification(&fields, dmi, has_notice, &channels);
+    let notice::NoticeFields {
         copyright_holder,
         creator,
         contact,
@@ -170,33 +195,104 @@ pub(crate) fn verify_canonical_with_limits(
         licensor_url,
         metadata_date,
         notice_applied_at,
-        mut channels,
-        seed,
+    } = fields;
+    let tiled = stego
+        .stego_payload
+        .as_ref()
+        .is_some_and(|payload| payload.is_tiled());
+    let hidden_marker = build_hidden_marker(&stego, seed, marker_source, tiled);
+    let authentication = build_authentication_verification(&auth);
+    let report = build_report(
+        rights,
+        hidden_marker,
+        authentication,
+        stego.outcome_kind,
+        stego.unsupported_version,
+        rights_scan_limited,
+        has_notice,
+    );
+
+    CanonicalFacts {
+        copyright_holder,
+        creator,
+        contact,
+        rights_url,
+        usage_terms,
+        ai_constraints,
         dmi,
         tdm_reserved,
+        rights_signal_kind: rights_signal_kind_opt.unwrap_or(RightsSignalKind::Unknown),
         canonical_dmi,
         legacy_dmi,
-        rights_signal_kind_opt,
-        rights_scan_limited,
-    ) = extract_rights(img_bytes, limits);
+        protection_seed: seed,
+        channels,
+        license_url,
+        web_statement_of_rights,
+        credit_line,
+        copyright_owner,
+        licensor_name,
+        licensor_email,
+        licensor_url,
+        metadata_date,
+        notice_applied_at,
+        has_notice,
+        stego_status: stego.stego_status,
+        stego_payload: stego.stego_payload,
+        raw_payload: stego.raw_payload,
+        payload_version: stego.payload_version,
+        stego_seed: stego.stego_seed,
+        intensity: stego.intensity,
+        tiled,
+        marker_source,
+        auth_attempted: auth.attempted,
+        hmac_status: auth.hmac_status,
+        key_matched: auth.key_matched,
+        auth_algorithm: auth.algorithm,
+        authenticated: auth.authenticated,
+        evidence_strength,
+        outcome_kind: stego.outcome_kind,
+        unsupported_version: stego.unsupported_version,
+        resource_limit_exceeded: rights_scan_limited
+            || stego.outcome_kind == CanonicalOutcomeKind::ResourceLimitExceeded,
+        report,
+    }
+}
 
-    let has_notice = copyright_holder.is_some()
-        || creator.is_some()
-        || contact.is_some()
-        || rights_url.is_some()
-        || usage_terms.is_some()
-        || ai_constraints.is_some()
+fn notice_present(fields: &notice::NoticeFields, dmi: Option<DmiValue>) -> bool {
+    fields.copyright_holder.is_some()
+        || fields.creator.is_some()
+        || fields.contact.is_some()
+        || fields.rights_url.is_some()
+        || fields.usage_terms.is_some()
+        || fields.ai_constraints.is_some()
         || dmi.is_some()
-        || license_url.is_some()
-        || web_statement_of_rights.is_some()
-        || credit_line.is_some()
-        || copyright_owner.is_some()
-        || licensor_name.is_some()
-        || licensor_email.is_some()
-        || licensor_url.is_some()
-        || metadata_date.is_some()
-        || notice_applied_at.is_some();
+        || fields.license_url.is_some()
+        || fields.web_statement_of_rights.is_some()
+        || fields.credit_line.is_some()
+        || fields.copyright_owner.is_some()
+        || fields.licensor_name.is_some()
+        || fields.licensor_email.is_some()
+        || fields.licensor_url.is_some()
+        || fields.metadata_date.is_some()
+        || fields.notice_applied_at.is_some()
+}
 
+struct StegoEvaluation {
+    outcome_kind: CanonicalOutcomeKind,
+    unsupported_version: Option<u8>,
+    stego_status: VerificationStatus,
+    raw_payload: Option<Vec<u8>>,
+    stego_payload: Option<crate::StegoPayload>,
+    payload_version: Option<u8>,
+    stego_seed: Option<u64>,
+    intensity: Option<f32>,
+}
+
+fn evaluate_stego_outcome(
+    img_bytes: &[u8],
+    mac_key: &[u8],
+    limits: &ResourceLimits,
+) -> StegoEvaluation {
     let protector = SteganographyProtector::with_resource_limits(limits.clone());
     let outcome = protector.verify_payload_from_bytes_outcome(img_bytes, mac_key);
     let (outcome_kind, unsupported_version) = outcome_kind_of(&outcome);
@@ -229,6 +325,23 @@ pub(crate) fn verify_canonical_with_limits(
         payload_version = unsupported_version;
     }
 
+    StegoEvaluation {
+        outcome_kind,
+        unsupported_version,
+        stego_status,
+        raw_payload,
+        stego_payload,
+        payload_version,
+        stego_seed,
+        intensity,
+    }
+}
+
+fn record_stego_channel(
+    channels: &mut Vec<EvidenceChannel>,
+    img_bytes: &[u8],
+    stego_status: VerificationStatus,
+) {
     let is_jpeg = img_bytes.starts_with(&[0xFF, 0xD8]);
     if stego_status == VerificationStatus::Verified {
         if is_jpeg {
@@ -239,113 +352,212 @@ pub(crate) fn verify_canonical_with_limits(
             channels.push(EvidenceChannel::LsbPayload);
         }
     }
+}
 
-    let hmac_expected = raw_payload.as_ref().is_some_and(|raw| is_hmac_payload(raw));
+struct AuthenticationFacts {
+    attempted: bool,
+    hmac_status: Option<VerificationStatus>,
+    key_matched: bool,
+    algorithm: String,
+    authenticated: bool,
+}
 
-    let (auth_attempted, hmac_status, key_matched, auth_algorithm, authenticated) =
-        match outcome_kind {
-            CanonicalOutcomeKind::Verified if hmac_expected => (
-                true,
-                Some(VerificationStatus::Verified),
-                true,
-                "hmac-sha256".to_string(),
-                true,
-            ),
-            CanonicalOutcomeKind::Verified | CanonicalOutcomeKind::InvalidCorrupted => {
-                // The payload CRC-32 was evaluated for both outcomes.
-                (false, None, false, "crc32".to_string(), false)
-            }
-            // Nothing was authenticated and no integrity check ran, so no
-            // algorithm is reported rather than claiming one was evaluated.
-            CanonicalOutcomeKind::MalformedV3
-            | CanonicalOutcomeKind::UnsupportedVersion
-            | CanonicalOutcomeKind::ResourceLimitExceeded
-            | CanonicalOutcomeKind::NotFound => (false, None, false, String::new(), false),
-            CanonicalOutcomeKind::AuthKeyMissing => (
-                true,
-                Some(VerificationStatus::NotFound),
-                false,
-                "hmac-sha256".to_string(),
-                false,
-            ),
-            CanonicalOutcomeKind::AuthFailed => (
-                true,
-                Some(VerificationStatus::Invalid),
-                false,
-                "hmac-sha256".to_string(),
-                false,
-            ),
-        };
+fn evaluate_authentication(
+    outcome_kind: CanonicalOutcomeKind,
+    hmac_expected: bool,
+) -> AuthenticationFacts {
+    let (attempted, hmac_status, key_matched, algorithm, authenticated) = match outcome_kind {
+        CanonicalOutcomeKind::Verified if hmac_expected => (
+            true,
+            Some(VerificationStatus::Verified),
+            true,
+            "hmac-sha256".to_string(),
+            true,
+        ),
+        CanonicalOutcomeKind::Verified | CanonicalOutcomeKind::InvalidCorrupted => {
+            // The payload CRC-32 was evaluated for both outcomes.
+            (false, None, false, "crc32".to_string(), false)
+        }
+        // No integrity check ran, so report no algorithm rather than implying one was evaluated.
+        CanonicalOutcomeKind::MalformedV3
+        | CanonicalOutcomeKind::UnsupportedVersion
+        | CanonicalOutcomeKind::ResourceLimitExceeded
+        | CanonicalOutcomeKind::NotFound => (false, None, false, String::new(), false),
+        CanonicalOutcomeKind::AuthKeyMissing => (
+            true,
+            Some(VerificationStatus::NotFound),
+            false,
+            "hmac-sha256".to_string(),
+            false,
+        ),
+        CanonicalOutcomeKind::AuthFailed => (
+            true,
+            Some(VerificationStatus::Invalid),
+            false,
+            "hmac-sha256".to_string(),
+            false,
+        ),
+    };
+    AuthenticationFacts {
+        attempted,
+        hmac_status,
+        key_matched,
+        algorithm,
+        authenticated,
+    }
+}
 
-    let has_stego = stego_status == VerificationStatus::Verified;
-    let evidence_strength = match (has_notice, has_stego, authenticated) {
+fn evidence_strength_for(
+    has_notice: bool,
+    has_stego: bool,
+    authenticated: bool,
+) -> EvidenceStrength {
+    match (has_notice, has_stego, authenticated) {
         (true, true, true) => EvidenceStrength::MetadataNoticeAndAuthenticatedProvenance,
         (true, true, false) => EvidenceStrength::MetadataNoticeAndBestEffortStego,
         (true, false, _) => EvidenceStrength::MetadataNoticeOnly,
         (false, _, _) => EvidenceStrength::NoNoticeFound,
-    };
+    }
+}
 
-    let marker_source = marker_source_for_version(payload_version);
-    let rights_source = rights_source_for_channels(&channels);
-
+fn build_rights_verification(
+    fields: &notice::NoticeFields,
+    dmi: Option<DmiValue>,
+    has_notice: bool,
+    channels: &[EvidenceChannel],
+) -> RightsVerification {
+    let rights_source = rights_source_for_channels(channels);
     let mut rights_builder = RightsVerification::builder()
         .found(has_notice)
         .source(rights_source)
-        .channels(channels.clone());
-    if let Some(ref v) = copyright_holder {
+        .channels(channels.to_vec());
+    if let Some(ref v) = fields.copyright_holder {
         rights_builder = rights_builder.copyright_holder(v.clone());
     }
-    if let Some(ref v) = creator {
+    if let Some(ref v) = fields.creator {
         rights_builder = rights_builder.creator(v.clone());
     }
-    if let Some(ref v) = contact {
+    if let Some(ref v) = fields.contact {
         rights_builder = rights_builder.contact(v.clone());
     }
-    if let Some(ref v) = rights_url {
+    if let Some(ref v) = fields.rights_url {
         rights_builder = rights_builder.rights_url(v.clone());
     }
-    if let Some(ref v) = usage_terms {
+    if let Some(ref v) = fields.usage_terms {
         rights_builder = rights_builder.usage_terms(v.clone());
     }
-    if let Some(ref v) = ai_constraints {
+    if let Some(ref v) = fields.ai_constraints {
         rights_builder = rights_builder.ai_constraints(v.clone());
+    }
+    if let Some(ref v) = fields.license_url {
+        rights_builder = rights_builder.license_url(v.clone());
     }
     if let Some(v) = dmi {
         rights_builder = rights_builder.dmi(v as u8);
     }
-    let rights = rights_builder.build();
+    rights_builder.build()
+}
 
+fn build_hidden_marker(
+    stego: &StegoEvaluation,
+    seed: Option<u64>,
+    marker_source: FieldSource,
+    tiled: bool,
+) -> HiddenMarkerVerification {
     let mut marker_builder = HiddenMarkerVerification::builder()
-        .status(stego_status)
+        .status(stego.stego_status)
         .source(marker_source);
-    let tiled = stego_payload
-        .as_ref()
-        .is_some_and(|payload| payload.is_tiled());
     marker_builder = marker_builder.tiled(tiled);
-    if let Some(v) = payload_version {
+    if let Some(v) = stego.payload_version {
         marker_builder = marker_builder.payload_version(v);
     }
-    if let Some(v) = stego_seed {
+    if let Some(v) = stego.stego_seed {
         marker_builder = marker_builder.seed(v);
     } else if let Some(v) = seed {
-        if stego_status != VerificationStatus::NotFound {
+        if stego.stego_status != VerificationStatus::NotFound {
             marker_builder = marker_builder.seed(v);
         }
     }
-    if let Some(v) = intensity {
+    if let Some(v) = stego.intensity {
         marker_builder = marker_builder.intensity(v);
     }
-    let hidden_marker = marker_builder.build();
+    marker_builder.build()
+}
 
-    let mut auth_builder = AuthenticationVerification::builder().attempted(auth_attempted);
-    if let Some(s) = hmac_status {
+fn build_authentication_verification(auth: &AuthenticationFacts) -> AuthenticationVerification {
+    let mut auth_builder = AuthenticationVerification::builder().attempted(auth.attempted);
+    if let Some(s) = auth.hmac_status {
         auth_builder = auth_builder.hmac_status(s);
     }
     auth_builder = auth_builder
-        .algorithm(auth_algorithm.clone())
-        .key_matched(key_matched);
-    let authentication = auth_builder.build();
+        .algorithm(auth.algorithm.clone())
+        .key_matched(auth.key_matched);
+    auth_builder.build()
+}
 
+fn outcome_diagnostic(
+    outcome_kind: CanonicalOutcomeKind,
+    unsupported_version: Option<u8>,
+) -> Option<Diagnostic> {
+    match outcome_kind {
+        CanonicalOutcomeKind::MalformedV3 => Some(
+            Diagnostic::builder()
+                .level(DiagnosticLevel::Error)
+                .message("Malformed v3 payload header".to_string())
+                .source("hidden-marker".to_string())
+                .build(),
+        ),
+        CanonicalOutcomeKind::UnsupportedVersion => Some(
+            Diagnostic::builder()
+                .level(DiagnosticLevel::Error)
+                .message(format!(
+                    "Unsupported payload version {}",
+                    unsupported_version.unwrap_or(0)
+                ))
+                .source("hidden-marker".to_string())
+                .build(),
+        ),
+        CanonicalOutcomeKind::AuthKeyMissing => Some(
+            Diagnostic::builder()
+                .level(DiagnosticLevel::Warning)
+                .message("HMAC payload found but no MAC key supplied".to_string())
+                .source("authentication".to_string())
+                .build(),
+        ),
+        CanonicalOutcomeKind::AuthFailed => Some(
+            Diagnostic::builder()
+                .level(DiagnosticLevel::Error)
+                .message("HMAC authentication failed".to_string())
+                .source("authentication".to_string())
+                .build(),
+        ),
+        CanonicalOutcomeKind::InvalidCorrupted => Some(
+            Diagnostic::builder()
+                .level(DiagnosticLevel::Error)
+                .message("Payload found but integrity check failed".to_string())
+                .source("hidden-marker".to_string())
+                .build(),
+        ),
+        CanonicalOutcomeKind::ResourceLimitExceeded => Some(
+            Diagnostic::builder()
+                .level(DiagnosticLevel::Error)
+                .message("Resource limit exceeded during verification".to_string())
+                .source("hidden-marker".to_string())
+                .build(),
+        ),
+        CanonicalOutcomeKind::Verified | CanonicalOutcomeKind::NotFound => None,
+    }
+}
+
+fn build_report(
+    rights: RightsVerification,
+    hidden_marker: HiddenMarkerVerification,
+    authentication: AuthenticationVerification,
+    outcome_kind: CanonicalOutcomeKind,
+    unsupported_version: Option<u8>,
+    rights_scan_limited: bool,
+    has_notice: bool,
+) -> VerificationReport {
     let trust = TrustEvaluation::builder()
         .trust_model("caller-owned")
         .trusted(false)
@@ -359,54 +571,9 @@ pub(crate) fn verify_canonical_with_limits(
         .with_bindings(BindingVerification::builder().build())
         .with_trust(trust);
 
-    builder = match outcome_kind {
-        CanonicalOutcomeKind::MalformedV3 => builder.add_diagnostic(
-            Diagnostic::builder()
-                .level(DiagnosticLevel::Error)
-                .message("Malformed v3 payload header".to_string())
-                .source("hidden-marker".to_string())
-                .build(),
-        ),
-        CanonicalOutcomeKind::UnsupportedVersion => builder.add_diagnostic(
-            Diagnostic::builder()
-                .level(DiagnosticLevel::Error)
-                .message(format!(
-                    "Unsupported payload version {}",
-                    unsupported_version.unwrap_or(0)
-                ))
-                .source("hidden-marker".to_string())
-                .build(),
-        ),
-        CanonicalOutcomeKind::AuthKeyMissing => builder.add_diagnostic(
-            Diagnostic::builder()
-                .level(DiagnosticLevel::Warning)
-                .message("HMAC payload found but no MAC key supplied".to_string())
-                .source("authentication".to_string())
-                .build(),
-        ),
-        CanonicalOutcomeKind::AuthFailed => builder.add_diagnostic(
-            Diagnostic::builder()
-                .level(DiagnosticLevel::Error)
-                .message("HMAC authentication failed".to_string())
-                .source("authentication".to_string())
-                .build(),
-        ),
-        CanonicalOutcomeKind::InvalidCorrupted => builder.add_diagnostic(
-            Diagnostic::builder()
-                .level(DiagnosticLevel::Error)
-                .message("Payload found but integrity check failed".to_string())
-                .source("hidden-marker".to_string())
-                .build(),
-        ),
-        CanonicalOutcomeKind::ResourceLimitExceeded => builder.add_diagnostic(
-            Diagnostic::builder()
-                .level(DiagnosticLevel::Error)
-                .message("Resource limit exceeded during verification".to_string())
-                .source("hidden-marker".to_string())
-                .build(),
-        ),
-        CanonicalOutcomeKind::Verified | CanonicalOutcomeKind::NotFound => builder,
-    };
+    if let Some(diagnostic) = outcome_diagnostic(outcome_kind, unsupported_version) {
+        builder = builder.add_diagnostic(diagnostic);
+    }
 
     if rights_scan_limited {
         builder = builder.add_diagnostic(
@@ -428,109 +595,25 @@ pub(crate) fn verify_canonical_with_limits(
         );
     }
 
-    let report = builder.build();
-    CanonicalFacts {
-        copyright_holder,
-        creator,
-        contact,
-        rights_url,
-        usage_terms,
-        ai_constraints,
-        dmi,
-        tdm_reserved,
-        rights_signal_kind: rights_signal_kind_opt.unwrap_or(RightsSignalKind::Unknown),
-        canonical_dmi,
-        legacy_dmi,
-        protection_seed: seed,
-        channels,
-        license_url,
-        web_statement_of_rights,
-        credit_line,
-        copyright_owner,
-        licensor_name,
-        licensor_email,
-        licensor_url,
-        metadata_date,
-        notice_applied_at,
-        has_notice,
-        stego_status,
-        stego_payload,
-        raw_payload,
-        payload_version,
-        stego_seed,
-        intensity,
-        tiled,
-        marker_source,
-        auth_attempted,
-        hmac_status,
-        key_matched,
-        auth_algorithm,
-        authenticated,
-        evidence_strength,
-        outcome_kind,
-        unsupported_version,
-        resource_limit_exceeded: rights_scan_limited
-            || outcome_kind == CanonicalOutcomeKind::ResourceLimitExceeded,
-        report,
-    }
+    builder.build()
 }
 
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::type_complexity)]
-fn extract_rights(
-    img_bytes: &[u8],
-    limits: &ResourceLimits,
-) -> (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Vec<EvidenceChannel>,
-    Option<u64>,
-    Option<DmiValue>,
-    Option<bool>,
-    Option<DmiValue>,
-    Option<DmiValue>,
-    Option<RightsSignalKind>,
-    bool,
-) {
+#[derive(Default)]
+struct RightsExtraction {
+    fields: notice::NoticeFields,
+    channels: Vec<EvidenceChannel>,
+    seed: Option<u64>,
+    dmi: Option<DmiValue>,
+    tdm_reserved: Option<bool>,
+    canonical_dmi: Option<DmiValue>,
+    legacy_dmi: Option<DmiValue>,
+    rights_signal_kind: Option<RightsSignalKind>,
+    rights_scan_limited: bool,
+}
+
+fn extract_rights(img_bytes: &[u8], limits: &ResourceLimits) -> RightsExtraction {
     if img_bytes.len() < 8 {
-        return (
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
-        );
+        return RightsExtraction::default();
     }
     let format = notice::detect_format(img_bytes);
     let mut observer = crate::resource_limits::OperationObserver::new(limits, img_bytes.len());
@@ -544,31 +627,10 @@ fn extract_rights(
             .is_err()
     });
     if scan_limited {
-        return (
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            true,
-        );
+        return RightsExtraction {
+            rights_scan_limited: true,
+            ..RightsExtraction::default()
+        };
     }
     let mut channels = Vec::new();
     let mut seed: Option<u64> = None;
@@ -621,59 +683,19 @@ fn extract_rights(
             );
             result
         }
-        None => {
-            return (
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Vec::new(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
-            );
-        }
+        None => return RightsExtraction::default(),
     };
-    (
-        fields.0,
-        fields.1,
-        fields.2,
-        fields.3,
-        fields.4,
-        fields.5,
-        fields.6,
-        fields.7,
-        fields.8,
-        fields.9,
-        fields.10,
-        fields.11,
-        fields.12,
-        fields.13,
-        fields.14,
+    RightsExtraction {
+        fields,
         channels,
         seed,
         dmi,
         tdm_reserved,
         canonical_dmi,
         legacy_dmi,
-        kind,
-        false,
-    )
+        rights_signal_kind: kind,
+        rights_scan_limited: false,
+    }
 }
 
 pub(crate) fn project_status_from_canonical(facts: &CanonicalFacts) -> VerificationStatus {
@@ -773,5 +795,27 @@ mod tests {
         let mut raw = hmac_header(48);
         raw[29] = 0;
         assert!(!is_hmac_payload(&raw));
+    }
+
+    #[test]
+    fn canonical_report_maps_license_url_into_rights() {
+        let img = image::DynamicImage::new_rgb8(8, 8);
+        let input = crate::encode_image(&img, image::ImageFormat::Png).unwrap();
+        let notice =
+            crate::types::RightsNotice::new().with_license_url("https://example.com/license");
+        let request = crate::types::ProtectionRequest::metadata_only(
+            notice,
+            crate::types::RightsPolicy::Unspecified,
+        );
+        let protected = crate::process_request_bytes(&input, &request).unwrap();
+        let facts = super::verify_canonical(&protected, &[]);
+        assert_eq!(
+            facts.license_url.as_deref(),
+            Some("https://example.com/license")
+        );
+        assert_eq!(
+            facts.report.rights().license_url(),
+            Some("https://example.com/license")
+        );
     }
 }

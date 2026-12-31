@@ -1,22 +1,6 @@
 #!/usr/bin/env bash
-#
-# Independent conformance fixture generator.
-#
-# These fixtures are authored using Python (stdlib only) and ImageMagick,
-# NOT using StegoEggo production metadata writers. They satisfy the
-# "genuinely independent" requirement of Plan 028 Workstream E.
-#
-# Base image: 64x64 solid red PNG created with ImageMagick `convert`.
-# Metadata is written as raw XMP (in iTXt chunks) and standard PNG tEXt
-# chunks using Python, with canonical namespace URIs
-# (plus: http://ns.useplus.org/ldf/xmp/1.0/).
-#
-# Authoring tools:
-#   ImageMagick convert (version recorded at generation time)
-#   Python 3 (stdlib only, version recorded at generation time)
-#
-# License: MIT (same as stegoeggo)
-#
+# Independent conformance fixtures generated with Python stdlib and ImageMagick,
+# without StegoEggo production metadata writers. License: MIT (same as stegoeggo).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

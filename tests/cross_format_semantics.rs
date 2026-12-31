@@ -954,8 +954,6 @@ fn cross_format_unspecified_policy_no_dmi() {
     }
 }
 
-// ── Phase 2.4: Negative cases ───────────────────────────────────────────────
-
 #[test]
 fn negative_allowed_with_legacy_prohibition_uses_canonical() {
     let mut png_bytes = make_test_image_png(64, 64);
@@ -1234,10 +1232,6 @@ fn negative_unknown_origin_uri_ending_in_dmi_key() {
 
 #[test]
 fn a_resolved_policy_reaches_every_output_format_including_webp() {
-    // The resolved DMI is the one the caller asked for via `--rights-policy`
-    // / `RightsPolicy`. It is not implied by the notice body, so every output
-    // format must receive it — a format that silently drops it turns a
-    // protection request into a no-op that still exits 0.
     let png = make_test_image_png(64, 64);
 
     for (policy, expected) in [

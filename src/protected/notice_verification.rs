@@ -3,24 +3,26 @@ use crate::types::{
     classify_plus_data_mining_value, DmiValue, EvidenceChannel, ParsedDmiRepresentation,
     RightsSignalKind,
 };
+use crate::xmp::extract_xmp_properties;
 
-pub(crate) type NoticeFields = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
+#[derive(Debug, Default)]
+pub(crate) struct NoticeFields {
+    pub(crate) copyright_holder: Option<String>,
+    pub(crate) creator: Option<String>,
+    pub(crate) contact: Option<String>,
+    pub(crate) rights_url: Option<String>,
+    pub(crate) usage_terms: Option<String>,
+    pub(crate) ai_constraints: Option<String>,
+    pub(crate) license_url: Option<String>,
+    pub(crate) web_statement_of_rights: Option<String>,
+    pub(crate) credit_line: Option<String>,
+    pub(crate) copyright_owner: Option<String>,
+    pub(crate) licensor_name: Option<String>,
+    pub(crate) licensor_email: Option<String>,
+    pub(crate) licensor_url: Option<String>,
+    pub(crate) metadata_date: Option<String>,
+    pub(crate) notice_applied_at: Option<String>,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Format {
@@ -62,6 +64,7 @@ pub(crate) fn extract_png_notice(
     let mut metadata_date: Option<String> = None;
     let mut notice_applied_at: Option<String> = None;
     let mut found_text = false;
+    let mut found_xmp = false;
 
     let mut pos = 8;
     while pos + 12 <= png_data.len() {
@@ -181,7 +184,7 @@ pub(crate) fn extract_png_notice(
                 }
             }
 
-            if chunk_type == b"iTXt" && !found_text {
+            if chunk_type == b"iTXt" {
                 let Some(inner_start) = pos.checked_add(8) else {
                     break;
                 };
@@ -200,8 +203,12 @@ pub(crate) fn extract_png_notice(
                         && png_data.get(prefix_end) == Some(&0)
                         && png_data.get(prefix_end + 1).is_some_and(|flag| *flag <= 1)
                         && png_data.get(prefix_end + 2) == Some(&0)
+                        && !found_xmp
                     {
-                        channels.push(EvidenceChannel::PngXmp);
+                        found_xmp = true;
+                        if !found_text {
+                            channels.push(EvidenceChannel::PngXmp);
+                        }
                     }
                 }
             }
@@ -216,8 +223,11 @@ pub(crate) fn extract_png_notice(
     if found_text {
         channels.push(EvidenceChannel::PngText);
     }
+    if found_xmp && !channels.contains(&EvidenceChannel::PngXmp) {
+        channels.push(EvidenceChannel::PngXmp);
+    }
 
-    (
+    NoticeFields {
         copyright_holder,
         creator,
         contact,
@@ -233,7 +243,7 @@ pub(crate) fn extract_png_notice(
         licensor_url,
         metadata_date,
         notice_applied_at,
-    )
+    }
 }
 
 pub(crate) fn extract_xmp_dmi_from_png_with_limits(
@@ -356,7 +366,6 @@ pub(crate) fn extract_jpeg_notice(
         }
 
         if marker == 0xFE {
-            // COM marker
             if pos + 4 > jpeg_data.len() {
                 break;
             }
@@ -487,7 +496,6 @@ pub(crate) fn extract_jpeg_notice(
         };
         if segment_end > seg_data_start {
             if marker == 0xED {
-                // IPTC APP13
                 let segment_data = &jpeg_data[seg_data_start..segment_end];
                 if segment_data.windows(13).any(|w| w == b"Photoshop 3.0\0") {
                     found_iptc = true;
@@ -495,7 +503,6 @@ pub(crate) fn extract_jpeg_notice(
             }
 
             if marker == 0xE1 {
-                // APP1 — could be XMP
                 let segment_data = &jpeg_data[seg_data_start..segment_end];
                 if segment_data
                     .windows(28)
@@ -519,7 +526,7 @@ pub(crate) fn extract_jpeg_notice(
         channels.push(EvidenceChannel::JpegXmp);
     }
 
-    (
+    NoticeFields {
         copyright_holder,
         creator,
         contact,
@@ -535,7 +542,7 @@ pub(crate) fn extract_jpeg_notice(
         licensor_url,
         metadata_date,
         notice_applied_at,
-    )
+    }
 }
 
 pub(crate) fn extract_xmp_dmi_from_jpeg_with_limits(
@@ -608,91 +615,6 @@ pub(crate) fn extract_xmp_dmi_from_jpeg_with_limits(
     }
 }
 
-fn extract_xmp_text_property(xmp: &str, tag: &str) -> Option<String> {
-    let open = format!("<{}>", tag);
-    let close = format!("</{}>", tag);
-    if let Some(start) = xmp.find(&open) {
-        let value_start = start + open.len();
-        if let Some(end) = xmp[value_start..].find(&close) {
-            let value = &xmp[value_start..value_start + end];
-            if !value.is_empty() {
-                return Some(unescape_xml(value));
-            }
-        }
-    }
-    None
-}
-
-fn extract_xmp_seq_property(xmp: &str, tag: &str) -> Option<String> {
-    extract_xmp_seq_all(xmp, tag).and_then(|v| v.into_iter().next())
-}
-
-fn extract_xmp_seq_all(xmp: &str, tag: &str) -> Option<Vec<String>> {
-    let open = format!("<{}>", tag);
-    let close = format!("</{}>", tag);
-    let start = xmp.find(&open)?;
-    let seq_start = start + open.len();
-    let seq_end = xmp[seq_start..].find(&close)? + seq_start;
-    let seq_content = &xmp[seq_start..seq_end];
-    let li_open = "<rdf:li";
-    let li_close = "</rdf:li>";
-    let mut results = Vec::new();
-    let mut pos = 0;
-    while let Some(li_start) = seq_content[pos..].find(li_open) {
-        let open_tag_start = pos + li_start;
-        let after_open = open_tag_start + li_open.len();
-        let Some(gt_rel) = seq_content[after_open..].find('>') else {
-            break;
-        };
-        let value_start = after_open + gt_rel + 1;
-        if let Some(li_end) = seq_content[value_start..].find(li_close) {
-            let value = &seq_content[value_start..value_start + li_end];
-            if !value.is_empty() {
-                results.push(unescape_xml(value));
-            }
-            pos = value_start + li_end + li_close.len();
-        } else {
-            break;
-        }
-    }
-    if results.is_empty() {
-        None
-    } else {
-        Some(results)
-    }
-}
-
-fn unescape_xml(s: &str) -> String {
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-}
-
-fn extract_xmp_alt_property(xmp: &str, tag: &str) -> Option<String> {
-    let open = format!("<{}>", tag);
-    let close = format!("</{}>", tag);
-    let start = xmp.find(&open)?;
-    let value_start = start + open.len();
-    let end = xmp[value_start..].find(&close)?;
-    let container = &xmp[value_start..value_start + end];
-    let li_open = "<rdf:li";
-    let li_close = "</rdf:li>";
-    let li_start = container.find(li_open)?;
-    let after_open = li_start + li_open.len();
-    let li_content_start = container[after_open..]
-        .find('>')
-        .map(|p| after_open + p + 1)?;
-    let li_end = container[li_content_start..].find(li_close)?;
-    let value = &container[li_content_start..li_content_start + li_end];
-    if value.is_empty() {
-        None
-    } else {
-        Some(unescape_xml(value))
-    }
-}
-
 pub(crate) fn extract_webp_notice(
     webp_data: &[u8],
     channels: &mut Vec<EvidenceChannel>,
@@ -743,39 +665,37 @@ pub(crate) fn extract_webp_notice(
             if let Ok(xmp_str) = std::str::from_utf8(data) {
                 channels.push(EvidenceChannel::WebPXmp);
 
-                if let Some(start) = xmp_str.find("stegoeggo:ProtectionSeed=\"") {
-                    let value_start = start + "stegoeggo:ProtectionSeed=\"".len();
-                    if let Some(end) = xmp_str[value_start..].find('"') {
-                        let value_str = &xmp_str[value_start..value_start + end];
-                        if let Ok(s) = value_str.parse::<u64>() {
-                            if seed.is_none() {
-                                *seed = Some(s);
-                            }
+                let extracted = extract_xmp_properties(xmp_str, None);
+
+                if let Some(value_str) = extracted.protection_seed.as_deref() {
+                    if let Ok(s) = value_str.parse::<u64>() {
+                        if seed.is_none() {
+                            *seed = Some(s);
                         }
                     }
                 }
 
-                copyright_holder = extract_xmp_alt_property(xmp_str, "dc:rights").map(|s| {
+                copyright_holder = extracted.dc_rights.map(|s| {
                     s.trim()
                         .strip_prefix("Copyright (c) ")
                         .unwrap_or(&s)
                         .to_string()
                 });
-                creator = extract_xmp_seq_property(xmp_str, "dc:creator");
-                if let Some(v) = extract_xmp_text_property(xmp_str, "xmpRights:WebStatement") {
+                creator = extracted.dc_creator;
+                if let Some(v) = extracted.xmp_rights_web_statement {
                     rights_url = Some(v.clone());
                     license_url = Some(v.clone());
                     web_statement_of_rights = Some(v);
                 }
-                usage_terms = extract_xmp_alt_property(xmp_str, "xmpRights:UsageTerms");
-                ai_constraints = extract_xmp_text_property(xmp_str, "stegoeggo:AIConstraints");
-                credit_line = extract_xmp_text_property(xmp_str, "photoshop:Credit");
-                copyright_owner = extract_xmp_text_property(xmp_str, "stegoeggo:CopyrightOwner");
-                licensor_name = extract_xmp_text_property(xmp_str, "stegoeggo:LicensorName");
-                licensor_email = extract_xmp_text_property(xmp_str, "stegoeggo:LicensorEmail");
-                licensor_url = extract_xmp_text_property(xmp_str, "stegoeggo:LicensorURL");
-                metadata_date = extract_xmp_text_property(xmp_str, "xmp:MetadataDate");
-                notice_applied_at = extract_xmp_text_property(xmp_str, "stegoeggo:NoticeAppliedAt");
+                usage_terms = extracted.xmp_rights_usage_terms;
+                ai_constraints = extracted.ai_constraints;
+                credit_line = extracted.photoshop_credit;
+                copyright_owner = extracted.copyright_owner;
+                licensor_name = extracted.licensor_name;
+                licensor_email = extracted.licensor_email;
+                licensor_url = extracted.licensor_url;
+                metadata_date = extracted.xmp_metadata_date;
+                notice_applied_at = extracted.notice_applied_at;
             }
         }
 
@@ -810,10 +730,7 @@ pub(crate) fn extract_webp_notice(
         pos = next_pos;
     }
 
-    // WebP legal fields are extracted from the XMP chunk.
-    // DMI/TDM properties are extracted separately via extract_xmp_dmi_from_webp.
-
-    (
+    NoticeFields {
         copyright_holder,
         creator,
         contact,
@@ -829,7 +746,7 @@ pub(crate) fn extract_webp_notice(
         licensor_url,
         metadata_date,
         notice_applied_at,
-    )
+    }
 }
 
 pub(crate) fn extract_xmp_dmi_from_webp_with_limits(
@@ -965,102 +882,6 @@ fn parse_com_kv(comment: &str) -> Option<ComField> {
     None
 }
 
-fn extract_xmp_element(xmp_str: &str, tag: &str) -> Option<String> {
-    let open = format!("<{}>", tag);
-    let close = format!("</{}>", tag);
-    if let Some(start) = xmp_str.find(&open) {
-        let value_start = start + open.len();
-        if let Some(end) = xmp_str[value_start..].find(&close) {
-            let value = &xmp_str[value_start..value_start + end];
-            if !value.is_empty() {
-                return Some(value.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn find_prefix_for_namespace(xmp_str: &str, namespace_url: &str) -> Option<String> {
-    let ns_decl = format!("=\"{}\"", namespace_url);
-    if let Some(pos) = xmp_str.find(&ns_decl) {
-        let before = &xmp_str[..pos];
-        if let Some(colon_pos) = before.rfind("xmlns:") {
-            let prefix_start = colon_pos + 6;
-            let prefix = &before[prefix_start..];
-            if !prefix.is_empty() {
-                return Some(prefix.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn check_xml_depth(xmp_str: &str, max_depth: usize) -> bool {
-    let mut depth: usize = 0;
-    let bytes = xmp_str.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            if xmp_str[i..].starts_with("<!--") {
-                match xmp_str[i..].find("-->") {
-                    Some(rel) => {
-                        i += rel + 3;
-                        continue;
-                    }
-                    None => break,
-                }
-            }
-            if xmp_str[i..].starts_with("<?") {
-                match xmp_str[i..].find("?>") {
-                    Some(rel) => {
-                        i += rel + 2;
-                        continue;
-                    }
-                    None => break,
-                }
-            }
-            if xmp_str[i..].starts_with("<!") {
-                match xmp_str[i + 1..].find('>') {
-                    Some(rel) => {
-                        i += rel + 2;
-                        continue;
-                    }
-                    None => break,
-                }
-            }
-            if i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-                depth = depth.saturating_sub(1);
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'>' {
-                    i += 1;
-                }
-            } else {
-                let tag_start = i + 1;
-                let mut tag_end = tag_start;
-                while tag_end < bytes.len() && bytes[tag_end] != b'>' {
-                    tag_end += 1;
-                }
-                if tag_end < bytes.len() {
-                    let tag_content = &xmp_str[tag_start..tag_end];
-                    let trimmed = tag_content.trim_end();
-                    let is_self_closing =
-                        trimmed.ends_with('/') || tag_content.bytes().last() == Some(b'/');
-                    if !is_self_closing {
-                        depth += 1;
-                        if depth > max_depth {
-                            return false;
-                        }
-                    }
-                }
-                i = tag_end + 1;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    true
-}
-
 fn parse_xmp_for_dmi_with_limits(
     xmp_str: &str,
     dmi: &mut Option<DmiValue>,
@@ -1070,23 +891,17 @@ fn parse_xmp_for_dmi_with_limits(
     rights_signal_kind: &mut Option<RightsSignalKind>,
     limits: &ResourceLimits,
 ) {
-    if !check_xml_depth(xmp_str, limits.max_xml_depth()) {
+    let extracted = extract_xmp_properties(xmp_str, Some(limits.max_xml_depth()));
+    if extracted.depth_exceeded {
         return;
     }
     let max_props = limits.max_xml_properties();
     let mut props_checked = 0usize;
 
     if canonical_dmi.is_none() && props_checked < max_props {
-        let raw_val = if let Some(val) = extract_xmp_attr(xmp_str, "plus:DataMining") {
-            Some(val)
-        } else if let Some(prefix) =
-            find_prefix_for_namespace(xmp_str, crate::types::PLUS_NAMESPACE)
-        {
-            let tag = format!("{}:DataMining", prefix);
-            extract_xmp_element(xmp_str, &tag)
-        } else {
-            None
-        };
+        let raw_val = extracted
+            .plus_data_mining_attr
+            .or(extracted.plus_data_mining_element);
         props_checked += 1;
         if let Some(val) = raw_val {
             match classify_plus_data_mining_value(&val) {
@@ -1116,65 +931,23 @@ fn parse_xmp_for_dmi_with_limits(
         *dmi = *canonical_dmi;
     }
 
-    if legacy_dmi.is_none() && props_checked < max_props {
-        if let Some(val) = extract_xmp_attr(xmp_str, "Iptc4xmpExt:DataMiningAttribute") {
-            props_checked += 1;
-            if let Some(v) = parse_dmi_value(&val) {
-                *legacy_dmi = Some(v);
-                if dmi.is_none() {
-                    *dmi = Some(v);
-                }
-                if rights_signal_kind.is_none() {
-                    *rights_signal_kind = Some(RightsSignalKind::LegacyStegoEggoDmi);
-                }
-            }
+    for value in [
+        extracted.iptc_data_mining_attribute,
+        extracted.iptc_dmi_prohibited,
+        extracted.iptc_dmi_allowed,
+        extracted.iptc_dmi,
+    ] {
+        if legacy_dmi.is_some() || props_checked >= max_props {
+            break;
         }
-    }
-    if legacy_dmi.is_none() && props_checked < max_props {
-        if let Some(val) = extract_xmp_attr(xmp_str, "Iptc4xmpExt:DMI-Prohibited") {
+        if let Some(val) = value {
             props_checked += 1;
-            if let Some(v) = parse_dmi_value(&val) {
-                *legacy_dmi = Some(v);
-                if dmi.is_none() {
-                    *dmi = Some(v);
-                }
-                if rights_signal_kind.is_none() {
-                    *rights_signal_kind = Some(RightsSignalKind::LegacyStegoEggoDmi);
-                }
-            }
-        }
-    }
-    if legacy_dmi.is_none() && props_checked < max_props {
-        if let Some(val) = extract_xmp_attr(xmp_str, "Iptc4xmpExt:DMI-Allowed") {
-            props_checked += 1;
-            if let Some(v) = parse_dmi_value(&val) {
-                *legacy_dmi = Some(v);
-                if dmi.is_none() {
-                    *dmi = Some(v);
-                }
-                if rights_signal_kind.is_none() {
-                    *rights_signal_kind = Some(RightsSignalKind::LegacyStegoEggoDmi);
-                }
-            }
-        }
-    }
-    if legacy_dmi.is_none() && props_checked < max_props {
-        if let Some(val) = extract_xmp_attr(xmp_str, "Iptc4xmpExt:DMI") {
-            props_checked += 1;
-            if let Some(v) = parse_dmi_value(&val) {
-                *legacy_dmi = Some(v);
-                if dmi.is_none() {
-                    *dmi = Some(v);
-                }
-                if rights_signal_kind.is_none() {
-                    *rights_signal_kind = Some(RightsSignalKind::LegacyStegoEggoDmi);
-                }
-            }
+            apply_legacy_dmi_value(&val, dmi, legacy_dmi, rights_signal_kind);
         }
     }
 
     if tdm_reserved.is_none() && props_checked < max_props {
-        if let Some(val) = extract_xmp_attr(xmp_str, "tdm:reserve_tdm") {
+        if let Some(val) = extracted.tdm_reserve_tdm {
             *tdm_reserved = Some(val == "1");
             if rights_signal_kind.is_none() {
                 *rights_signal_kind = Some(RightsSignalKind::LegacyTdmReservation);
@@ -1183,23 +956,21 @@ fn parse_xmp_for_dmi_with_limits(
     }
 }
 
-fn extract_xmp_attr(xmp_str: &str, attr_name: &str) -> Option<String> {
-    let pattern = format!("{}=\"", attr_name);
-    let start = xmp_str.find(&pattern)?;
-    let value_start = start + pattern.len();
-    let mut cursor = value_start;
-    while let Some(end_rel) = xmp_str[cursor..].find('"') {
-        let end = cursor + end_rel;
-        let terminator_ok = match xmp_str[end + 1..].chars().next() {
-            None => true,
-            Some(c) => c.is_whitespace() || c == '/' || c == '>',
-        };
-        if terminator_ok {
-            return Some(xmp_str[value_start..end].to_string());
+fn apply_legacy_dmi_value(
+    val: &str,
+    dmi: &mut Option<DmiValue>,
+    legacy_dmi: &mut Option<DmiValue>,
+    rights_signal_kind: &mut Option<RightsSignalKind>,
+) {
+    if let Some(v) = parse_dmi_value(val) {
+        *legacy_dmi = Some(v);
+        if dmi.is_none() {
+            *dmi = Some(v);
         }
-        cursor = end + 1;
+        if rights_signal_kind.is_none() {
+            *rights_signal_kind = Some(RightsSignalKind::LegacyStegoEggoDmi);
+        }
     }
-    None
 }
 
 fn parse_dmi_value(val: &str) -> Option<DmiValue> {
@@ -1222,7 +993,15 @@ mod tests {
     use super::*;
     use crate::types::{EvidenceStrength, NoticeVerification, VerificationStatus};
 
-    fn helper_parse_dmi(xmp_str: &str) -> (Option<DmiValue>, Option<DmiValue>, RightsSignalKind) {
+    struct ParsedDmi {
+        dmi: Option<DmiValue>,
+        tdm_reserved: Option<bool>,
+        canonical: Option<DmiValue>,
+        legacy: Option<DmiValue>,
+        kind: RightsSignalKind,
+    }
+
+    fn parse_dmi_with_limits(xmp_str: &str, limits: &ResourceLimits) -> ParsedDmi {
         let mut dmi = None;
         let mut tdm_reserved = None;
         let mut canonical_dmi = None;
@@ -1235,13 +1014,20 @@ mod tests {
             &mut canonical_dmi,
             &mut legacy_dmi,
             &mut rights_signal_kind,
-            &crate::resource_limits::ResourceLimits::default(),
+            limits,
         );
-        (
-            canonical_dmi,
-            legacy_dmi,
-            rights_signal_kind.unwrap_or(RightsSignalKind::Unknown),
-        )
+        ParsedDmi {
+            dmi,
+            tdm_reserved,
+            canonical: canonical_dmi,
+            legacy: legacy_dmi,
+            kind: rights_signal_kind.unwrap_or(RightsSignalKind::Unknown),
+        }
+    }
+
+    fn helper_parse_dmi(xmp_str: &str) -> (Option<DmiValue>, Option<DmiValue>, RightsSignalKind) {
+        let parsed = parse_dmi_with_limits(xmp_str, &ResourceLimits::default());
+        (parsed.canonical, parsed.legacy, parsed.kind)
     }
 
     #[test]
@@ -1379,100 +1165,96 @@ mod tests {
     }
 
     #[test]
-    fn xml_depth_flat_xmp_within_limit() {
-        let xmp = r#"plus:DataMining="DMI-PROHIBITED-AIMLTRAINING""#;
-        assert!(check_xml_depth(xmp, 32));
+    fn xml_depth_with_limits_rejects_dmi_beyond_limit() {
+        let xmp = r#"<rdf:RDF xmlns:plus="http://ns.useplus.org/ldf/xmp/1.0/"><rdf:Description><plus:DataMining>DMI-ALLOWED</plus:DataMining></rdf:Description></rdf:RDF>"#;
+        let shallow =
+            parse_dmi_with_limits(xmp, &ResourceLimits::builder().max_xml_depth(2).build());
+        assert!(shallow.canonical.is_none());
+        assert!(shallow.legacy.is_none());
+        assert_eq!(shallow.kind, RightsSignalKind::Unknown);
+
+        let default = parse_dmi_with_limits(xmp, &ResourceLimits::default());
+        assert_eq!(default.legacy, Some(DmiValue::Allowed));
+        assert_eq!(default.kind, RightsSignalKind::LegacyBarePlusVocabularyKey);
     }
 
     #[test]
-    fn xml_depth_nested_tags_within_limit() {
-        let xmp = r#"<rdf:RDF><rdf:Description><plus:DataMining>Allowed</plus:DataMining></rdf:Description></rdf:RDF>"#;
-        assert!(check_xml_depth(xmp, 4));
-    }
-
-    #[test]
-    fn xml_depth_exceeds_limit() {
-        let xmp = r#"<a><b><c><d><e><f>deep</f></e></d></c></b></a>"#;
-        assert!(!check_xml_depth(xmp, 3));
-    }
-
-    #[test]
-    fn xml_depth_self_closing_does_not_increase() {
-        let xmp = r#"<a/><b/><c>text</c>"#;
-        assert!(check_xml_depth(xmp, 1));
-    }
-
-    #[test]
-    fn xml_depth_malformed_no_closing_gt() {
-        let xmp = r#"<tag without closing"#;
-        assert!(check_xml_depth(xmp, 1));
-    }
-
-    #[test]
-    fn xml_depth_empty_string() {
-        assert!(check_xml_depth("", 32));
-    }
-
-    #[test]
-    fn unescape_xml_does_not_double_decode_entities() {
-        assert_eq!(unescape_xml("&amp;lt;script&amp;gt;"), "&lt;script&gt;");
-        assert_eq!(unescape_xml("&amp;"), "&");
-        assert_eq!(unescape_xml("&amp;amp;"), "&amp;");
-        assert_eq!(unescape_xml("a &lt; b &gt; c"), "a < b > c");
-    }
-
-    #[test]
-    fn extract_xmp_seq_all_reads_attributed_list_items() {
-        let xmp = r#"<dc:creator><rdf:Seq><rdf:li xml:lang="x-default">Author</rdf:li></rdf:Seq></dc:creator>"#;
-        assert_eq!(
-            extract_xmp_seq_all(xmp, "dc:creator"),
-            Some(vec!["Author".to_string()])
+    fn xml_properties_budget_preserves_lookup_order() {
+        let plus = r#"plus:DataMining="DMI-ALLOWED""#;
+        let zero = parse_dmi_with_limits(
+            plus,
+            &ResourceLimits::builder().max_xml_properties(0).build(),
         );
+        assert_eq!(zero.legacy, None);
+        assert_eq!(zero.kind, RightsSignalKind::Unknown);
+
+        let one = parse_dmi_with_limits(
+            plus,
+            &ResourceLimits::builder().max_xml_properties(1).build(),
+        );
+        assert_eq!(one.legacy, Some(DmiValue::Allowed));
+        assert_eq!(one.kind, RightsSignalKind::LegacyBarePlusVocabularyKey);
+
+        let iptc = r#"Iptc4xmpExt:DMI-Prohibited="ProhibitedAiMlTraining""#;
+        let one = parse_dmi_with_limits(
+            iptc,
+            &ResourceLimits::builder().max_xml_properties(1).build(),
+        );
+        assert_eq!(one.legacy, None);
+        assert_eq!(one.kind, RightsSignalKind::Unknown);
+        let two = parse_dmi_with_limits(
+            iptc,
+            &ResourceLimits::builder().max_xml_properties(2).build(),
+        );
+        assert_eq!(two.legacy, Some(DmiValue::ProhibitedAiMlTraining));
+        assert_eq!(two.kind, RightsSignalKind::LegacyStegoEggoDmi);
+
+        let tdm = r#"tdm:reserve_tdm="1""#;
+        let one = parse_dmi_with_limits(
+            tdm,
+            &ResourceLimits::builder().max_xml_properties(1).build(),
+        );
+        assert_eq!(one.tdm_reserved, None);
+        let two = parse_dmi_with_limits(
+            tdm,
+            &ResourceLimits::builder().max_xml_properties(2).build(),
+        );
+        assert_eq!(two.tdm_reserved, Some(true));
+        assert_eq!(two.kind, RightsSignalKind::LegacyTdmReservation);
     }
 
     #[test]
-    fn xml_depth_ignores_processing_instructions_and_comments() {
-        let xmp = "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\
-                    <!-- created by a tool -->\
-                    <a><b>text</b></a>\
-                    <?xpacket end=\"w\"?>";
-        assert!(check_xml_depth(xmp, 2));
+    fn alternate_namespace_prefixes_resolve_for_dmi() {
+        let plus = r#"<rdf:Description xmlns:p="http://ns.useplus.org/ldf/xmp/1.0/" p:DataMining="DMI-ALLOWED"/>"#;
+        let parsed = parse_dmi_with_limits(plus, &ResourceLimits::default());
+        assert_eq!(parsed.legacy, Some(DmiValue::Allowed));
+        assert_eq!(parsed.kind, RightsSignalKind::LegacyBarePlusVocabularyKey);
+
+        let canonical = r#"<rdf:Description xmlns:p="http://ns.useplus.org/ldf/xmp/1.0/" p:DataMining="http://ns.useplus.org/ldf/vocab/DMI-ALLOWED"/>"#;
+        let parsed = parse_dmi_with_limits(canonical, &ResourceLimits::default());
+        assert_eq!(parsed.canonical, Some(DmiValue::Allowed));
+        assert_eq!(parsed.dmi, Some(DmiValue::Allowed));
+        assert_eq!(parsed.kind, RightsSignalKind::CanonicalPlusDataMining);
+
+        let iptc = r#"<rdf:Description xmlns:i="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" i:DMI-Prohibited="ProhibitedAiMlTraining"/>"#;
+        let parsed = parse_dmi_with_limits(iptc, &ResourceLimits::default());
+        assert_eq!(parsed.legacy, Some(DmiValue::ProhibitedAiMlTraining));
+        assert_eq!(parsed.kind, RightsSignalKind::LegacyStegoEggoDmi);
     }
 
     #[test]
-    fn extract_xmp_attr_resists_embedded_quote_manipulation() {
-        let xmp = "<x plus:DataMining=\"DMI-PROHIBITED\"junk\"/>";
-        assert_eq!(
-            extract_xmp_attr(xmp, "plus:DataMining"),
-            Some("DMI-PROHIBITED\"junk".to_string())
-        );
-        let plain = r#"<x plus:DataMining="DMI-PROHIBITED-GENAI"/>"#;
-        assert_eq!(
-            extract_xmp_attr(plain, "plus:DataMining"),
-            Some("DMI-PROHIBITED-GENAI".to_string())
-        );
+    fn malformed_markup_still_recovers_dmi_attribute() {
+        let xmp = r#"<rdf:Description plus:DataMining="DMI-ALLOWED" broken"#;
+        let parsed = parse_dmi_with_limits(xmp, &ResourceLimits::default());
+        assert_eq!(parsed.legacy, Some(DmiValue::Allowed));
     }
 
     #[test]
-    fn xml_depth_with_limits_rejects_deep_xml() {
-        let limits = ResourceLimits::builder().max_xml_depth(2).build();
-        let xmp = r#"<a><b><c>deep</c></b></a>"#;
-        let mut dmi = None;
-        let mut tdm_reserved = None;
-        let mut canonical_dmi = None;
-        let mut legacy_dmi = None;
-        let mut rights_signal_kind = None;
-        parse_xmp_for_dmi_with_limits(
-            xmp,
-            &mut dmi,
-            &mut tdm_reserved,
-            &mut canonical_dmi,
-            &mut legacy_dmi,
-            &mut rights_signal_kind,
-            &limits,
-        );
-        assert!(canonical_dmi.is_none());
-        assert!(legacy_dmi.is_none());
+    fn entity_decoded_dmi_attribute_is_classified() {
+        let xmp = r#"Iptc4xmpExt:DMI-Prohibited="Prohibited&#65;iMlTraining""#;
+        let parsed = parse_dmi_with_limits(xmp, &ResourceLimits::default());
+        assert_eq!(parsed.legacy, Some(DmiValue::ProhibitedAiMlTraining));
+        assert_eq!(parsed.kind, RightsSignalKind::LegacyStegoEggoDmi);
     }
 
     #[test]
@@ -1497,5 +1279,212 @@ mod tests {
         assert!(nv.channels().is_empty());
         assert!(!nv.has_notice());
         assert!(!nv.has_dmi_conflict());
+    }
+
+    fn png_chunk(chunk_type: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(chunk_type);
+        chunk.extend_from_slice(data);
+        chunk.extend_from_slice(&[0, 0, 0, 0]);
+        chunk
+    }
+
+    fn png_with_chunks(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let mut bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        for (chunk_type, data) in chunks {
+            bytes.extend_from_slice(&png_chunk(chunk_type, data));
+        }
+        bytes.extend_from_slice(&png_chunk(b"IEND", &[]));
+        bytes
+    }
+
+    fn text_chunk(key: &str, value: &str) -> Vec<u8> {
+        let mut data = key.as_bytes().to_vec();
+        data.push(0);
+        data.extend_from_slice(value.as_bytes());
+        data
+    }
+
+    fn xmp_itxt_data() -> Vec<u8> {
+        let mut data = b"XML:com.adobe.xmp\0\0\0".to_vec();
+        data.extend_from_slice(b"<rdf:Description/>");
+        data
+    }
+
+    #[test]
+    fn png_extracts_named_fields_when_text_precedes_xmp() {
+        let png = png_with_chunks(&[
+            (b"tEXt", text_chunk("Copyright", "Copyright (c) Acme Corp")),
+            (
+                b"tEXt",
+                text_chunk("License", "https://example.com/license"),
+            ),
+            (b"iTXt", xmp_itxt_data()),
+        ]);
+        let mut channels = Vec::new();
+        let mut seed = None;
+        let fields = extract_png_notice(&png, &mut channels, &mut seed);
+        assert_eq!(fields.copyright_holder.as_deref(), Some("Acme Corp"));
+        assert_eq!(
+            fields.license_url.as_deref(),
+            Some("https://example.com/license")
+        );
+        assert!(channels.contains(&EvidenceChannel::PngText));
+        assert!(channels.contains(&EvidenceChannel::PngXmp));
+    }
+
+    #[test]
+    fn png_detects_xmp_when_it_precedes_text() {
+        let png = png_with_chunks(&[
+            (b"iTXt", xmp_itxt_data()),
+            (b"tEXt", text_chunk("Copyright", "Copyright (c) Acme Corp")),
+        ]);
+        let mut channels = Vec::new();
+        let mut seed = None;
+        let fields = extract_png_notice(&png, &mut channels, &mut seed);
+        assert_eq!(fields.copyright_holder.as_deref(), Some("Acme Corp"));
+        assert!(channels.contains(&EvidenceChannel::PngText));
+        assert!(channels.contains(&EvidenceChannel::PngXmp));
+    }
+
+    fn jpeg_segment(marker: u8, payload: &[u8]) -> Vec<u8> {
+        let mut segment = vec![0xFF, marker];
+        segment.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+        segment.extend_from_slice(payload);
+        segment
+    }
+
+    #[test]
+    fn jpeg_extracts_named_notice_fields_and_channels() {
+        let mut jpeg = vec![0xFF, 0xD8];
+        jpeg.extend_from_slice(&jpeg_segment(0xFE, b"Copyright: Copyright (c) Acme Corp"));
+        jpeg.extend_from_slice(&jpeg_segment(0xFE, b"Contact: legal@example.com"));
+        jpeg.extend_from_slice(&jpeg_segment(0xFE, b"License: https://example.com/license"));
+        jpeg.extend_from_slice(&jpeg_segment(0xE1, b"http://ns.adobe.com/xap/1.0/"));
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        let mut channels = Vec::new();
+        let mut seed = None;
+        let fields = extract_jpeg_notice(&jpeg, &mut channels, &mut seed);
+        assert_eq!(fields.copyright_holder.as_deref(), Some("Acme Corp"));
+        assert_eq!(fields.contact.as_deref(), Some("legal@example.com"));
+        assert_eq!(
+            fields.license_url.as_deref(),
+            Some("https://example.com/license")
+        );
+        assert!(channels.contains(&EvidenceChannel::JpegComment));
+        assert!(channels.contains(&EvidenceChannel::JpegXmp));
+    }
+
+    fn webp_chunk(chunk_type: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(chunk_type);
+        chunk.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        chunk.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            chunk.push(0);
+        }
+        chunk
+    }
+
+    fn webp_with_xmp(xmp: &[u8]) -> Vec<u8> {
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&0u32.to_le_bytes());
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(&webp_chunk(b"XMP ", xmp));
+        webp
+    }
+
+    #[test]
+    fn webp_extracts_named_notice_fields() {
+        let xmp = b"<rdf:Description><dc:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">Copyright (c) Acme Corp</rdf:li></rdf:Alt></dc:rights><xmpRights:WebStatement>https://example.com/license</xmpRights:WebStatement><dc:creator><rdf:Seq><rdf:li>Acme</rdf:li></rdf:Seq></dc:creator></rdf:Description>";
+        let mut webp = b"RIFF".to_vec();
+        webp.extend_from_slice(&0u32.to_le_bytes());
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(&webp_chunk(b"XMP ", xmp));
+        let mut channels = Vec::new();
+        let mut seed = None;
+        let fields = extract_webp_notice(&webp, &mut channels, &mut seed);
+        assert_eq!(fields.copyright_holder.as_deref(), Some("Acme Corp"));
+        assert_eq!(fields.creator.as_deref(), Some("Acme"));
+        assert_eq!(
+            fields.license_url.as_deref(),
+            Some("https://example.com/license")
+        );
+        assert!(channels.contains(&EvidenceChannel::WebPXmp));
+    }
+
+    fn extract_dmi_from_webp(xmp: &[u8], limits: &ResourceLimits) -> ParsedDmi {
+        let webp = webp_with_xmp(xmp);
+        let mut dmi = None;
+        let mut tdm_reserved = None;
+        let mut canonical = None;
+        let mut legacy = None;
+        let mut kind = None;
+        extract_xmp_dmi_from_webp_with_limits(
+            &webp,
+            &mut dmi,
+            &mut tdm_reserved,
+            &mut canonical,
+            &mut legacy,
+            &mut kind,
+            limits,
+        );
+        ParsedDmi {
+            dmi,
+            tdm_reserved,
+            canonical,
+            legacy,
+            kind: kind.unwrap_or(RightsSignalKind::Unknown),
+        }
+    }
+
+    #[test]
+    fn webp_extracts_all_notice_fields_with_namespace_aware_extractor() {
+        let xmp = b"<rdf:Description xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:d=\"http://purl.org/dc/elements/1.1/\" xmlns:xr=\"http://ns.adobe.com/xap/1.0/rights/\" xmlns:s=\"https://github.com/eggstack/stegoeggo\" xmlns:ps=\"http://ns.adobe.com/photoshop/1.0/\" xmlns:xm=\"http://ns.adobe.com/xap/1.0/\" s:ProtectionSeed=\"4242\"><d:rights><rdf:Alt><rdf:li xml:lang=\"x-default\">Copyright (c) Acme &amp; Co</rdf:li></rdf:Alt></d:rights><d:creator><rdf:Seq><rdf:li>Acme</rdf:li></rdf:Seq></d:creator><xr:WebStatement><![CDATA[https://example.com/license?a=1&b=2]]></xr:WebStatement><xr:UsageTerms><rdf:Alt><rdf:li>No AI &amp; no resale</rdf:li></rdf:Alt></xr:UsageTerms><s:AIConstraints>Prohibited</s:AIConstraints><ps:Credit>Photo &amp; Studio</ps:Credit><s:CopyrightOwner>Acme Corp</s:CopyrightOwner><s:LicensorName>Legal Team</s:LicensorName><s:LicensorEmail>legal@example.com</s:LicensorEmail><s:LicensorURL>https://example.com/licensing</s:LicensorURL><xm:MetadataDate>2026-12-30</xm:MetadataDate><s:NoticeAppliedAt>2026-12-30T00:00:00Z</s:NoticeAppliedAt></rdf:Description>";
+        let webp = webp_with_xmp(xmp);
+        let mut channels = Vec::new();
+        let mut seed = None;
+        let fields = extract_webp_notice(&webp, &mut channels, &mut seed);
+        assert_eq!(fields.copyright_holder.as_deref(), Some("Acme & Co"));
+        assert_eq!(fields.creator.as_deref(), Some("Acme"));
+        assert_eq!(
+            fields.rights_url.as_deref(),
+            Some("https://example.com/license?a=1&b=2")
+        );
+        assert_eq!(fields.license_url, fields.rights_url);
+        assert_eq!(fields.web_statement_of_rights, fields.rights_url);
+        assert_eq!(fields.usage_terms.as_deref(), Some("No AI & no resale"));
+        assert_eq!(fields.ai_constraints.as_deref(), Some("Prohibited"));
+        assert_eq!(fields.credit_line.as_deref(), Some("Photo & Studio"));
+        assert_eq!(fields.copyright_owner.as_deref(), Some("Acme Corp"));
+        assert_eq!(fields.licensor_name.as_deref(), Some("Legal Team"));
+        assert_eq!(fields.licensor_email.as_deref(), Some("legal@example.com"));
+        assert_eq!(
+            fields.licensor_url.as_deref(),
+            Some("https://example.com/licensing")
+        );
+        assert_eq!(fields.metadata_date.as_deref(), Some("2026-12-30"));
+        assert_eq!(
+            fields.notice_applied_at.as_deref(),
+            Some("2026-12-30T00:00:00Z")
+        );
+        assert_eq!(seed, Some(4242));
+        assert!(channels.contains(&EvidenceChannel::WebPXmp));
+    }
+
+    #[test]
+    fn webp_dmi_respects_depth_limit_and_resolves_prefixes() {
+        let xmp = b"<rdf:Description xmlns:p=\"http://ns.useplus.org/ldf/xmp/1.0/\" p:DataMining=\"http://ns.useplus.org/ldf/vocab/DMI-ALLOWED\"/>";
+        let parsed = extract_dmi_from_webp(xmp, &ResourceLimits::default());
+        assert_eq!(parsed.canonical, Some(DmiValue::Allowed));
+        assert_eq!(parsed.kind, RightsSignalKind::CanonicalPlusDataMining);
+
+        let nested = b"<rdf:RDF><rdf:Description xmlns:p=\"http://ns.useplus.org/ldf/xmp/1.0/\" p:DataMining=\"DMI-ALLOWED\"></rdf:Description></rdf:RDF>";
+        let shallow =
+            extract_dmi_from_webp(nested, &ResourceLimits::builder().max_xml_depth(1).build());
+        assert!(shallow.canonical.is_none());
+        assert!(shallow.legacy.is_none());
+        assert_eq!(shallow.kind, RightsSignalKind::Unknown);
     }
 }

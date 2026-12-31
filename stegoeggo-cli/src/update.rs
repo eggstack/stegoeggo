@@ -1,10 +1,4 @@
-//! Self-update via Eggup verified transactions.
-//!
-//! Local mechanics (private staging, SHA-256 integrity, bounded `version`
-//! candidate validation, current-executable ownership proof, mutation locking,
-//! backup/rollback) are owned by `eggup-core 0.2.2`; acquisition by
-//! `eggup-eggfetch 0.2.2` (strict policy). Release selection, asset naming,
-//! yanked-skipping version policy, and Cargo fallback stay here.
+//! Self-update via Eggup verified transactions; release selection and Cargo fallback live here.
 
 use eggup_acquisition::{
     AcquisitionRequest, AcquisitionTransport as _, CancelFlag, FetchLimits, FetchOutcome,
@@ -74,8 +68,7 @@ enum UpdateError {
     InvalidRegistryResponse(String),
     NoStableRelease,
     RequestBuild(String),
-    /// Retained for the policy test harness (production proxy failures map
-    /// through the Eggup seam as `Transport`).
+    // Only the policy test harness constructs this; production maps to `Transport`.
     #[allow(dead_code)]
     Proxy(String),
     Transport(String),
@@ -99,7 +92,7 @@ enum UpdateError {
         path: PathBuf,
         detail: String,
     },
-    /// Constructed only on Windows (running-image replacement helper).
+    // Constructed only on Windows (running-image replacement helper).
     #[allow(dead_code)]
     Replacement(io::Error),
 }
@@ -240,9 +233,6 @@ fn current_executable() -> Result<PathBuf, UpdateError> {
     fs::canonicalize(&reported).map_err(UpdateError::Io)
 }
 
-/// Retained for the compatibility test harness; production relies on Eggup
-/// ownership and parent-containment checks under lock, and never preflights
-/// writability itself before downloading.
 #[cfg(test)]
 fn ensure_replaceable(path: &Path) -> Result<(), UpdateError> {
     let metadata = fs::metadata(path).map_err(|error| UpdateError::Destination {
@@ -349,10 +339,7 @@ fn output_detail(output: &Output) -> String {
     }
 }
 
-/// Ownership proof from stegoeggo's known executable identity and path.
-///
-/// `Owned` only when the destination is the running CLI executable itself.
-/// Creation is denied (`DenyCreate`): self-update only replaces.
+// Proves ownership only for the running executable; creation is denied (`DenyCreate`).
 #[derive(Debug)]
 struct CurrentExeVerifier {
     current_exe: PathBuf,
@@ -381,9 +368,7 @@ impl OwnershipVerifier for CurrentExeVerifier {
     }
 }
 
-/// Single Eggup transport configuration point (stegoeggo policy: HTTP/1,
-/// Rustls, downgrade-deny redirects, 10s connect + 60s total, explicit
-/// environment proxy, bounded bodies, no retry).
+// Single strict Eggup transport config: Rustls, downgrade-deny redirects, env proxy, no retry.
 fn eggup_transport() -> Result<EggfetchTransport, UpdateError> {
     EggfetchTransport::strict(
         EggfetchConfig::strict()
@@ -428,7 +413,6 @@ fn map_eggup_error(
     }
 }
 
-/// Bounded small-body fetch through the Eggup seam (blocking adapter).
 fn eggup_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, UpdateError> {
     let transport = eggup_transport()?;
     let request = AcquisitionRequest::new(url).map_err(|e| map_eggup_error(e, url, max_bytes))?;
@@ -444,8 +428,6 @@ fn eggup_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, UpdateError> 
     }
 }
 
-/// Retained for the policy test harness; production builds its transport via
-/// `eggup_transport()` with the same constants.
 #[cfg(test)]
 fn build_client_with_env(
     env: &eggfetch_core::ProxyEnvironment,
@@ -469,7 +451,6 @@ fn build_client_with_env(
     Ok(builder.build())
 }
 
-/// Retained for the policy test harness.
 #[cfg(test)]
 fn map_fetch_error(url: &str, error: eggfetch_core::Error, limit: usize) -> UpdateError {
     match error {
@@ -487,7 +468,6 @@ fn map_fetch_error(url: &str, error: eggfetch_core::Error, limit: usize) -> Upda
     }
 }
 
-/// Retained for the policy test harness; production downloads via `seam_download`.
 #[cfg(test)]
 async fn fetch_to_file(
     client: &eggfetch_core::Client,
@@ -514,7 +494,6 @@ async fn fetch_to_file(
     Ok(status)
 }
 
-/// Retained for the policy test harness.
 #[cfg(test)]
 async fn download_required(
     client: &eggfetch_core::Client,
@@ -549,8 +528,6 @@ fn parse_checksum(body: &[u8]) -> Result<[u8; 32], UpdateError> {
         .map_err(|_| UpdateError::Checksum("sidecar digest has the wrong length".into()))
 }
 
-/// Retained for the compatibility test harness; production integrity is
-/// verified by the Eggup transaction.
 #[cfg(test)]
 fn verify_checksum(binary: &Path, sidecar: &Path) -> Result<(), UpdateError> {
     use sha2::{Digest, Sha256};
@@ -566,8 +543,6 @@ fn verify_checksum(binary: &Path, sidecar: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
-/// Retained for the compatibility test harness; production validation uses
-/// the Eggup exact-identity validator (`version` argv).
 #[cfg(test)]
 fn candidate_version(path: &Path) -> Result<StableVersion, UpdateError> {
     let mut command = Command::new(path);
@@ -624,10 +599,7 @@ fn fallback_allowed(status: Option<u16>) -> bool {
     status == Some(404)
 }
 
-/// Downloads an artifact through the Eggup seam into `destination`.
-///
-/// Returns the HTTP-equivalent status for the fallback classifier: only a
-/// genuine 404 may reach Cargo fallback; every hard failure is an error.
+// Returns the HTTP-equivalent status; only a genuine 404 may reach Cargo fallback.
 fn seam_download(url: &str, destination: &Path) -> Result<u16, UpdateError> {
     let transport = eggup_transport()?;
     let request =
@@ -646,6 +618,99 @@ fn seam_download(url: &str, destination: &Path) -> Result<u16, UpdateError> {
     }
 }
 
+// Debug-only rehearsal seam; release builds pin the production endpoints.
+#[cfg(debug_assertions)]
+fn endpoint_override(value: Option<&str>, default: &str) -> Result<String, UpdateError> {
+    let Some(value) = value else {
+        return Ok(default.to_string());
+    };
+    if is_loopback_http_url(value) {
+        Ok(value.to_string())
+    } else {
+        Err(UpdateError::RequestBuild(format!(
+            "debug endpoint override '{value}' must be a loopback HTTP URL"
+        )))
+    }
+}
+
+#[cfg(debug_assertions)]
+fn is_loopback_http_url(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("http://") else {
+        return false;
+    };
+    if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    if rest.contains('?') || rest.contains('#') {
+        return false;
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port) = if authority.starts_with('[') {
+        let Some(close) = authority.find(']') else {
+            return false;
+        };
+        let host = &authority[..=close];
+        let suffix = &authority[close + 1..];
+        if suffix.is_empty() {
+            (host, None)
+        } else if let Some(port) = suffix.strip_prefix(':') {
+            (host, Some(port))
+        } else {
+            return false;
+        }
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        return false;
+    }
+    if port.is_some_and(|port| {
+        port.is_empty()
+            || !port.bytes().all(|byte| byte.is_ascii_digit())
+            || port.parse::<u16>().is_err()
+    }) {
+        return false;
+    }
+    true
+}
+
+#[cfg(debug_assertions)]
+fn debug_endpoint_from_env(env_name: &str, default: &str) -> Result<String, UpdateError> {
+    match std::env::var(env_name) {
+        Ok(value) => endpoint_override(Some(&value), default),
+        Err(std::env::VarError::NotPresent) => Ok(default.to_string()),
+        Err(std::env::VarError::NotUnicode(_)) => Err(UpdateError::RequestBuild(format!(
+            "debug endpoint override {env_name} is not valid Unicode"
+        ))),
+    }
+}
+
+#[cfg(debug_assertions)]
+fn release_base_url() -> Result<String, UpdateError> {
+    debug_endpoint_from_env("STEGOEGGO_RELEASES_URL", RELEASES_URL)
+}
+
+#[cfg(not(debug_assertions))]
+fn release_base_url() -> Result<String, UpdateError> {
+    Ok(RELEASES_URL.to_string())
+}
+
+#[cfg(debug_assertions)]
+fn registry_url() -> Result<String, UpdateError> {
+    debug_endpoint_from_env("STEGOEGGO_CRATES_API_URL", CRATES_API_URL)
+}
+
+#[cfg(not(debug_assertions))]
+fn registry_url() -> Result<String, UpdateError> {
+    Ok(CRATES_API_URL.to_string())
+}
+
 fn update_to(current: StableVersion, latest: StableVersion) -> Result<(), UpdateError> {
     if current >= latest {
         println!("stegoeggo {current} is up to date (latest stable {latest}).");
@@ -653,9 +718,11 @@ fn update_to(current: StableVersion, latest: StableVersion) -> Result<(), Update
     }
 
     let executable = current_executable()?;
-    // Eggup owns destination mechanics: ownership and parent containment are
-    // proven under lock at commit time, so production never preflights
-    // writability itself before downloading.
+    let destination_error = |detail: String| UpdateError::Destination {
+        path: executable.clone(),
+        detail,
+    };
+    // Eggup proves ownership and containment under lock; never preflight writability here.
     let Some(target) = release_target() else {
         return cargo_fallback(latest);
     };
@@ -664,7 +731,7 @@ fn update_to(current: StableVersion, latest: StableVersion) -> Result<(), Update
     let sidecar = checksum_name(&asset);
     let temp_dir = tempfile::tempdir()?;
     let candidate = temp_dir.path().join(&asset);
-    let base = RELEASES_URL.trim_end_matches('/').to_string();
+    let base = release_base_url()?.trim_end_matches('/').to_string();
     let asset_url = format!("{base}/download/v{latest}/{asset}");
     let checksum_url = format!("{base}/download/v{latest}/{sidecar}");
 
@@ -680,65 +747,35 @@ fn update_to(current: StableVersion, latest: StableVersion) -> Result<(), Update
             status: asset_status,
         });
     }
-    // A missing or failed checksum sidecar is fatal: no Cargo fallback after
-    // the binary itself was found.
+    // A missing or failed checksum sidecar is fatal: no Cargo fallback after the binary is found.
     let sidecar_bytes = eggup_get_bytes(&checksum_url, SIDECAR_BODY_LIMIT)?;
     let expected = parse_checksum(&sidecar_bytes)?;
 
-    // Verified local mechanics are owned by Eggup: private staging, integrity,
-    // bounded `version` validation, ownership proof, locking, backup/rollback.
     let root = executable
         .parent()
-        .ok_or_else(|| UpdateError::Destination {
-            path: executable.clone(),
-            detail: "the executable has no parent directory".into(),
-        })?;
+        .ok_or_else(|| destination_error("the executable has no parent directory".into()))?;
     let file_name = executable
         .file_name()
-        .ok_or_else(|| UpdateError::Destination {
-            path: executable.clone(),
-            detail: "the executable has no file name".into(),
-        })?;
-    let member_id = MemberId::new("main").map_err(|e| UpdateError::Destination {
-        path: executable.clone(),
-        detail: e.to_string(),
-    })?;
+        .ok_or_else(|| destination_error("the executable has no file name".into()))?;
+    let member_id = MemberId::new("main").map_err(|e| destination_error(e.to_string()))?;
     let member = ArtifactMember::new(member_id.clone(), candidate.clone(), file_name)
-        .map_err(|e| UpdateError::Destination {
-            path: executable.clone(),
-            detail: e.to_string(),
-        })?
+        .map_err(|e| destination_error(e.to_string()))?
         .with_integrity(IntegrityRequirement::Sha256(expected))
         .with_permissions(eggup_core::PermissionsIntent::Executable);
     let plan = InstallPlan::new(
-        ProductId::new("stegoeggo-cli").map_err(|e| UpdateError::Destination {
-            path: executable.clone(),
-            detail: e.to_string(),
-        })?,
-        ReleaseId::new(latest.to_string()).map_err(|e| UpdateError::Destination {
-            path: executable.clone(),
-            detail: e.to_string(),
-        })?,
+        ProductId::new("stegoeggo-cli").map_err(|e| destination_error(e.to_string()))?,
+        ReleaseId::new(latest.to_string()).map_err(|e| destination_error(e.to_string()))?,
         root,
-        ArtifactSet::single(member).map_err(|e| UpdateError::Destination {
-            path: executable.clone(),
-            detail: e.to_string(),
-        })?,
+        ArtifactSet::single(member).map_err(|e| destination_error(e.to_string()))?,
     )
-    .map_err(|e| UpdateError::Destination {
-        path: executable.clone(),
-        detail: e.to_string(),
-    })?;
+    .map_err(|e| destination_error(e.to_string()))?;
     let validator = ExactIdentityValidator::new(member_id, format!("stegoeggo {latest}\n"))
         .args(["version"])
         .timeout(COMMAND_TIMEOUT)
         .max_output_bytes(MAX_COMMAND_OUTPUT);
     let validated = plan
         .prepare()
-        .map_err(|e| UpdateError::Destination {
-            path: executable.clone(),
-            detail: format!("cannot stage update: {e}"),
-        })?
+        .map_err(|e| destination_error(format!("cannot stage update: {e}")))?
         .verify_integrity()
         .map_err(|e| UpdateError::Checksum(format!("integrity verification failed: {e}")))?
         .validate(&validator)
@@ -751,10 +788,7 @@ fn update_to(current: StableVersion, latest: StableVersion) -> Result<(), Update
     {
         let receipt = validated
             .commit(ownership)
-            .map_err(|e| UpdateError::Destination {
-                path: executable.clone(),
-                detail: e.to_string(),
-            })?;
+            .map_err(|e| destination_error(e.to_string()))?;
         match receipt.disposition() {
             TransactionDisposition::Committed => {}
             TransactionDisposition::RolledBack => {
@@ -775,30 +809,18 @@ fn update_to(current: StableVersion, latest: StableVersion) -> Result<(), Update
                     .recovery_path()
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| "<no recovery path>".into());
-                return Err(UpdateError::Destination {
-                    path: executable.clone(),
-                    detail: format!(
-                        "update requires manual recovery ({cause}); evidence at {path}"
-                    ),
-                });
+                return Err(destination_error(format!(
+                    "update requires manual recovery ({cause}); evidence at {path}"
+                )));
             }
         }
     }
     #[cfg(windows)]
     {
-        // The running image cannot be renamed on Windows: hand the validated
-        // staged executable to the platform replacement helper.
+        // Windows cannot rename a running image; use the platform replacement helper.
         let staged = validated
-            .staged_path(
-                &MemberId::new("main").map_err(|e| UpdateError::Destination {
-                    path: executable.clone(),
-                    detail: e.to_string(),
-                })?,
-            )
-            .map_err(|e| UpdateError::Destination {
-                path: executable.clone(),
-                detail: format!("cannot locate staged update: {e}"),
-            })?;
+            .staged_path(&MemberId::new("main").map_err(|e| destination_error(e.to_string()))?)
+            .map_err(|e| destination_error(format!("cannot locate staged update: {e}")))?;
         self_replace::self_replace(&staged).map_err(UpdateError::Replacement)?;
     }
     println!("Updated {current} -> {latest}.");
@@ -807,7 +829,8 @@ fn update_to(current: StableVersion, latest: StableVersion) -> Result<(), Update
 
 pub(crate) fn run_update() -> Result<(), Box<dyn std::error::Error>> {
     let current = parse_stable_version(env!("CARGO_PKG_VERSION"))?;
-    let registry = eggup_get_bytes(CRATES_API_URL, REGISTRY_BODY_LIMIT)?;
+    let endpoint = registry_url()?;
+    let registry = eggup_get_bytes(&endpoint, REGISTRY_BODY_LIMIT)?;
     let latest = latest_stable_version_from_json(&registry)?;
     update_to(current, latest).map_err(Into::into)
 }
@@ -963,6 +986,166 @@ mod tests {
             checksum_name("stegoeggo-aarch64-apple-darwin"),
             "stegoeggo-aarch64-apple-darwin.sha256"
         );
+    }
+
+    #[test]
+    fn release_contract_config_matches_targets_and_assets() {
+        use std::collections::BTreeMap;
+
+        struct ContractTarget {
+            triple: String,
+            asset: String,
+            sidecar: String,
+        }
+
+        #[derive(Debug, Eq, PartialEq)]
+        struct ContractAsset {
+            asset: String,
+            sidecar: String,
+        }
+
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../release/eggpack/distribution.toml");
+        let text = fs::read_to_string(&path).expect("distribution.toml");
+        let mut product = String::new();
+        let mut targets: Vec<ContractTarget> = Vec::new();
+        let mut current: Option<ContractTarget> = None;
+        let mut section = "";
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            match line {
+                "[[targets]]" => {
+                    if let Some(target) = current.take() {
+                        targets.push(target);
+                    }
+                    current = Some(ContractTarget {
+                        triple: String::new(),
+                        asset: String::new(),
+                        sidecar: String::new(),
+                    });
+                    section = "target";
+                    continue;
+                }
+                "[product]" => {
+                    section = "product";
+                    continue;
+                }
+                "[targets.asset]" => {
+                    section = "asset";
+                    continue;
+                }
+                "[targets.checksum]" => {
+                    section = "checksum";
+                    continue;
+                }
+                _ => {}
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            let value = value.trim().trim_matches('"');
+            if section == "product" && key == "id" {
+                product = value.to_string();
+                continue;
+            }
+            let Some(target) = current.as_mut() else {
+                continue;
+            };
+            match (section, key) {
+                ("target", "triple") => target.triple = value.to_string(),
+                ("asset", "asset") => target.asset = value.to_string(),
+                ("checksum", "sidecar") => target.sidecar = value.to_string(),
+                _ => {}
+            }
+        }
+        if let Some(target) = current.take() {
+            targets.push(target);
+        }
+
+        let contracted: BTreeMap<String, ContractAsset> = targets
+            .into_iter()
+            .map(|target| {
+                let asset = target
+                    .asset
+                    .replace("{product}", &product)
+                    .replace("{target}", &target.triple);
+                let sidecar = target
+                    .sidecar
+                    .replace("{asset}", &asset)
+                    .replace("{product}", &product)
+                    .replace("{target}", &target.triple);
+                (target.triple, ContractAsset { asset, sidecar })
+            })
+            .collect();
+        let expected: BTreeMap<String, ContractAsset> = TARGETS
+            .iter()
+            .map(|target| {
+                let asset = asset_name(target.triple);
+                let sidecar = checksum_name(&asset);
+                (target.triple.to_string(), ContractAsset { asset, sidecar })
+            })
+            .collect();
+        assert_eq!(contracted.len(), TARGETS.len());
+        assert_eq!(contracted, expected);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn debug_endpoint_override_accepts_loopback_http_urls() {
+        assert_eq!(
+            endpoint_override(None, CRATES_API_URL).unwrap(),
+            CRATES_API_URL
+        );
+        for value in [
+            "http://127.0.0.1:8080/api/v1/crates/stegoeggo-cli",
+            "http://localhost:1234/releases",
+            "http://[::1]:9000/releases",
+            "http://127.0.0.1",
+            "http://localhost",
+            "http://[::1]",
+        ] {
+            assert_eq!(
+                endpoint_override(Some(value), RELEASES_URL).unwrap(),
+                value,
+                "{value}"
+            );
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn debug_endpoint_override_rejects_non_loopback_or_unsafe_urls() {
+        for value in [
+            "",
+            "https://127.0.0.1/api",
+            "ftp://localhost/releases",
+            "http://example.com/api",
+            "http://127.0.0.2/api",
+            "http://localhost.example/api",
+            "http://user:pass@127.0.0.1/api",
+            "http://user@localhost/api",
+            "http://127.0.0.1@example.com/api",
+            "http://[::2]:8080/api",
+            "http://[::1/api",
+            "http://localhost:notaport/api",
+            "http://localhost:/api",
+            "http://localhost:70000/api",
+            "http://localhost:8080/api?query=1",
+            "http://localhost:8080/api#fragment",
+            "http://localhost:8080/api path",
+        ] {
+            assert!(
+                matches!(
+                    endpoint_override(Some(value), CRATES_API_URL),
+                    Err(UpdateError::RequestBuild(_))
+                ),
+                "{value}"
+            );
+        }
     }
 
     #[test]
@@ -1322,8 +1505,6 @@ mod tests {
         ));
     }
 
-    // ── Eggup second-adoption compatibility ──
-
     #[test]
     fn eggup_transport_builds_with_stego_policy() {
         let transport = eggup_transport().expect("strict eggup transport builds");
@@ -1371,8 +1552,6 @@ mod tests {
 
     #[test]
     fn eggup_fallback_classifier_matches_eggsact_policy() {
-        // Same shared-path rule as the first adopter: only genuine 404 (or an
-        // unsupported host target) may reach Cargo; everything else is hard.
         assert!(fallback_allowed(Some(404)));
         assert!(!fallback_allowed(None));
         for status in [400, 403, 429, 500, 503] {
@@ -1408,9 +1587,7 @@ mod tests {
 
     #[test]
     fn eggup_version_argv_is_stego_specific() {
-        // Cross-consumer check: stegoeggo validates bare `version` argv with a
-        // `stegoeggo X.Y.Z` expectation on the shared Eggup validator (the
-        // first adopter uses `--version`); only argv/expectation differ.
+        // Cross-consumer check: stegoeggo passes bare `version` with a `stegoeggo X.Y.Z` expectation.
         let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/update.rs"));
         assert!(source.contains(".args([\"version\"])"));
         assert!(source.contains("stegoeggo {latest}"));
@@ -1418,9 +1595,7 @@ mod tests {
 
     #[test]
     fn eggup_generic_machinery_is_production_deleted() {
-        // Production must not hash/compare, probe writability, or exec
-        // candidates itself; the old helpers may remain only as `#[cfg(test)]`
-        // harness behind a retention note.
+        // Production must not hash/compare, probe writability, or exec candidates itself.
         let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/update.rs"));
         for name in ["verify_checksum", "ensure_replaceable", "candidate_version"] {
             let def = format!("\nfn {name}(");

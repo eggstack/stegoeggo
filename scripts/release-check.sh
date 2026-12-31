@@ -61,8 +61,12 @@ carrier = packages["stegoeggo-stego"]
 lib = packages["stegoeggo"]
 cli = packages["stegoeggo-cli"]
 
-if lib["version"] != cli["version"]:
-    print(f"ERROR: version mismatch: stegoeggo={lib['version']} stegoeggo-cli={cli['version']}", file=sys.stderr)
+if not (carrier["version"] == lib["version"] == cli["version"]):
+    print(
+        f"ERROR: version mismatch: stegoeggo-stego={carrier['version']} "
+        f"stegoeggo={lib['version']} stegoeggo-cli={cli['version']}",
+        file=sys.stderr,
+    )
     sys.exit(1)
 
 lib_carrier_dep = None

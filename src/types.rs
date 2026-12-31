@@ -124,8 +124,6 @@ mod tests {
         assert!(restored.config_dropped_in_serialization());
     }
 
-    // ── Tile size configuration ───────────────────────────────────────
-
     #[test]
     fn tile_size_default_is_none() {
         let ctx = ProtectionContext::new(0.5, 42);

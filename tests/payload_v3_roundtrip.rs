@@ -239,10 +239,6 @@ fn test_v3_parse_unknown_version() {
     assert!(parse_payload(&data).is_err());
 }
 
-// ============================================================================
-// Negative tests: Truncated payloads
-// ============================================================================
-
 #[test]
 fn test_v3_truncated_header() {
     let mut data = vec![0u8; 16];
@@ -270,10 +266,6 @@ fn test_v1_truncated() {
     assert!(parse_payload(&data).is_err());
 }
 
-// ============================================================================
-// Negative tests: Invalid magic bytes
-// ============================================================================
-
 #[test]
 fn test_v3_invalid_magic_byte_0() {
     let mut data = vec![0u8; V3_CORE_SIZE];
@@ -294,10 +286,6 @@ fn test_v3_invalid_magic_byte_1() {
     assert!(parse_payload(&data).is_err());
 }
 
-// ============================================================================
-// Negative tests: Invalid DMI policy
-// ============================================================================
-
 #[test]
 fn test_v3_invalid_dmi_policy() {
     let mut header = make_test_header();
@@ -305,10 +293,6 @@ fn test_v3_invalid_dmi_policy() {
     let bytes = header.to_bytes();
     assert!(PayloadV3Header::from_bytes(&bytes).is_err());
 }
-
-// ============================================================================
-// Negative tests: Invalid auth algorithm
-// ============================================================================
 
 #[test]
 fn test_v3_invalid_auth_algorithm() {
@@ -326,10 +310,6 @@ fn test_v3_invalid_auth_algorithm_255() {
     assert!(PayloadV3Header::from_bytes(&bytes).is_err());
 }
 
-// ============================================================================
-// Negative tests: Key ID too long
-// ============================================================================
-
 #[test]
 fn test_v3_key_id_too_long() {
     let mut header = make_test_header();
@@ -337,10 +317,6 @@ fn test_v3_key_id_too_long() {
     let bytes = header.to_bytes();
     assert!(PayloadV3Header::from_bytes(&bytes).is_err());
 }
-
-// ============================================================================
-// Negative tests: Single byte payloads
-// ============================================================================
 
 #[test]
 fn test_single_byte_zero() {
@@ -357,10 +333,6 @@ fn test_single_byte_two() {
     assert!(parse_payload(&[0x02]).is_err());
 }
 
-// ============================================================================
-// Negative tests: Extension parsing
-// ============================================================================
-
 #[test]
 fn test_v3_duplicate_extension_rejected() {
     let mut header = make_test_header();
@@ -373,11 +345,9 @@ fn test_v3_duplicate_extension_rejected() {
     header.total_length = (V3_CORE_SIZE + ext_section_len) as u16;
 
     let mut bytes = header.to_bytes();
-    // Extension 1: type 0x0001
     bytes.extend_from_slice(&0x0001u16.to_le_bytes());
     bytes.extend_from_slice(&(ext1_data.len() as u16).to_le_bytes());
     bytes.extend_from_slice(ext1_data);
-    // Extension 2: type 0x0001 (duplicate)
     bytes.extend_from_slice(&0x0001u16.to_le_bytes());
     bytes.extend_from_slice(&(ext2_data.len() as u16).to_le_bytes());
     bytes.extend_from_slice(ext2_data);
@@ -394,18 +364,12 @@ fn test_v3_extension_truncated() {
     header.total_length = (V3_CORE_SIZE + 10) as u16;
 
     let mut bytes = header.to_bytes();
-    // Extension type but no length or data
     bytes.extend_from_slice(&0x0001u16.to_le_bytes());
     bytes.extend_from_slice(&100u16.to_le_bytes());
-    // Only 2 bytes of data instead of 100
 
     let result = parse_payload(&bytes);
     assert!(result.is_err());
 }
-
-// ============================================================================
-// Compatibility matrix: v1 CRC payload
-// ============================================================================
 
 #[test]
 fn test_v1_crc_payload_parsing() {
@@ -433,7 +397,6 @@ fn test_v1_crc_payload_minimal_values() {
     let mut data = vec![0u8; 24];
     data[0] = 1;
     data[1] = 0; // Disabled
-                 // seed = 0, intensity = 0, timestamp = 0
 
     let parsed = parse_payload(&data).unwrap();
     match parsed {
@@ -467,10 +430,6 @@ fn test_v1_crc_payload_maximal_values() {
         _ => panic!("Expected V1 payload"),
     }
 }
-
-// ============================================================================
-// Compatibility matrix: v2 CRC payload
-// ============================================================================
 
 #[test]
 fn test_v2_crc_payload_parsing() {
@@ -542,10 +501,6 @@ fn test_v2_dmi_value_range() {
     }
 }
 
-// ============================================================================
-// Compatibility matrix: v3 with Ed25519 signature
-// ============================================================================
-
 #[cfg(feature = "signatures")]
 #[test]
 fn test_v3_ed25519_signature_payload_roundtrip() {
@@ -594,10 +549,6 @@ fn test_v3_ed25519_signature_payload_roundtrip() {
     }
 }
 
-// ============================================================================
-// Compatibility matrix: v3 with HMAC-128
-// ============================================================================
-
 #[test]
 fn test_v3_hmac128_payload_roundtrip() {
     use stegoeggo::payload_v3::writer::PayloadBuilder;
@@ -629,10 +580,6 @@ fn test_v3_hmac128_payload_roundtrip() {
         _ => panic!("Expected V3 payload"),
     }
 }
-
-// ============================================================================
-// Compatibility matrix: version dispatch boundary tests
-// ============================================================================
 
 #[test]
 fn test_version_dispatch_boundary_zero() {

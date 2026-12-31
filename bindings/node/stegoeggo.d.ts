@@ -1,16 +1,4 @@
-/**
- * Public type contract for `@eggstack/stegoeggo`.
- *
- * Request/configuration state, enum value sets, and report projections are
- * re-exported from the napi-rs generated declarations. The four public
- * Promise-based operations and the structured error contract are declared
- * here because `AsyncTask::reject` cannot carry structured properties: the
- * runtime wrapper (`stegoeggo.js`) builds a normal `Error` with `code` plus the
- * structured fields.
- *
- * The generated `index.d.ts` is committed and drift-checked; this file must
- * never be used to hide a mismatched runtime type.
- */
+/** Public type contract for `@eggstack/stegoeggo` over the generated `index.d.ts`. */
 
 export {
   AuthenticationMode,
@@ -110,11 +98,7 @@ export interface StegoEggoErrorDetails {
 /** The public rejection type of every Promise-based operation. */
 export type StegoEggoError = Error & StegoEggoErrorDetails & { code: ErrorCode }
 
-/**
- * Protects encoded PNG/JPEG/WebP bytes with the canonical request.
- *
- * Runs on a libuv worker thread. Rejects with a {@link StegoEggoError}.
- */
+/** Protects encoded PNG/JPEG/WebP bytes; rejects with a {@link StegoEggoError}. */
 export declare function protect(
   data: Uint8Array,
   request: ProtectionRequest

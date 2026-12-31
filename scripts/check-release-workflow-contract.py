@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
-"""Manual release/binding workflow contract checker (maintenance-quality M001).
+"""Check release/binding workflow targets, tool versions, and full-SHA action pins.
 
-Compares expected target IDs, artifact names, and Rust/tool versions across
-the four release/binding workflows and asserts every third-party `uses:`
-reference is pinned to a full commit SHA. Manual only: never wire into
-required CI without an explicit maintainer decision.
-
-Usage: python3 scripts/check-release-workflow-contract.py
+Manual only: never wire into required CI without a maintainer decision.
 """
 
 import pathlib

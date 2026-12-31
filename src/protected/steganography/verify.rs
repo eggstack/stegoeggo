@@ -1,5 +1,3 @@
-//! Application payload parsing, integrity checks, and verification classification.
-
 use super::*;
 
 impl SteganographyProtector {
@@ -11,33 +9,17 @@ impl SteganographyProtector {
         bytes.len() <= self.limits.max_payload_bytes()
     }
 
-    /// Verify that an image contains a valid protection payload.
-    ///
-    /// Returns `VerificationStatus::Verified` if a payload is found and its
-    /// checksum or HMAC is valid. For HMAC verification, use
-    /// [`verify_payload_with_key`](Self::verify_payload_with_key).
-    ///
-    /// **Warning:** Without a MAC key, this method only checks a non-cryptographic
-    /// CRC32 checksum that can be forged. For adversarial settings, always verify
-    /// with a MAC key.
+    /// Verify a protection payload; without a MAC key this checks a forgeable CRC32.
     pub fn verify_payload(&self, img: &DynamicImage) -> bool {
         self.verify_payload_with_key(img, &[]) == VerificationStatus::Verified
     }
 
-    /// Verify protection using a MAC key for HMAC-SHA256 validation.
-    ///
-    /// Returns [`VerificationStatus::Verified`] if the payload is found and HMAC is valid,
-    /// [`VerificationStatus::Invalid`] if found but HMAC doesn't match, or
-    /// [`VerificationStatus::NotFound`] if no payload is found.
-    ///
-    /// Without a MAC key (empty `mac_key`), falls back to a non-cryptographic CRC32 checksum
-    /// that provides no cryptographic protection. For production use, always provide a key.
+    /// Verify with a MAC key; an empty key falls back to CRC32.
     pub fn verify_payload_with_key(
         &self,
         img: &DynamicImage,
         mac_key: &[u8],
     ) -> VerificationStatus {
-        // Encode once, delegate to bytes-aware method to avoid double-encoding.
         if let Ok(png_bytes) = crate::util::image::encode_image(img, image::ImageFormat::Png) {
             self.verify_payload_from_bytes_with_key(&png_bytes, mac_key)
         } else {
@@ -45,9 +27,7 @@ impl SteganographyProtector {
         }
     }
 
-    /// Verify protection using raw image bytes — avoids unnecessary re-encoding.
-    /// For JPEG bytes, checks DCT stego directly. For all formats, extracts
-    /// metadata seed from the byte stream (preserves metadata that DynamicImage drops).
+    /// Verify protection using raw image bytes, avoiding re-encoding.
     pub fn verify_payload_from_bytes_with_key(
         &self,
         img_bytes: &[u8],
@@ -163,16 +143,7 @@ impl SteganographyProtector {
         truncated_outcome(seed_scan_truncated)
     }
 
-    /// Verify protection and return raw payload bytes for embedded reference checks.
-    ///
-    /// Like [`Self::verify_payload_from_bytes_with_key`], but also returns the raw
-    /// payload bytes when verification fails. This allows callers to inspect
-    /// the v3 header (e.g., auth_algo) to distinguish between missing and
-    /// wrong HMAC keys.
-    ///
-    /// Returns `(VerificationStatus, Option<Vec<u8>>)` where the second
-    /// element contains raw payload bytes when a payload was found but
-    /// verification failed.
+    /// Verify protection, returning raw payload bytes on failure to distinguish missing from wrong keys.
     pub fn verify_and_extract_raw_from_bytes(
         &self,
         img_bytes: &[u8],
@@ -224,9 +195,6 @@ impl SteganographyProtector {
     }
 
     /// Verify protection from raw image bytes using a known seed.
-    ///
-    /// For JPEG bytes, verifies DCT payload integrity first, then falls back to
-    /// pixel-based stego using the provided seed.
     pub fn verify_payload_from_bytes(&self, img_bytes: &[u8], seed: u64) -> bool {
         if img_bytes.starts_with(&[0xFF, 0xD8]) {
             if let Some(payload_bytes) = self.extract_verified_dct_payload(img_bytes, &[]) {
@@ -252,9 +220,6 @@ impl SteganographyProtector {
     }
 
     /// Verify protection using a known seed.
-    ///
-    /// Extracts the LSB payload with the given seed and checks both the checksum
-    /// and the embedded seed value. Metadata is only available through the byte APIs.
     pub fn verify_payload_with_seed(&self, img: &DynamicImage, seed: u64) -> bool {
         let rgba = img.to_rgba8();
 
@@ -271,9 +236,7 @@ impl SteganographyProtector {
             }
         }
 
-        // Crop-resistant path: try tiled extraction as a final fallback.
-        // Tiled embedding produces multiple full copies of the payload, so a
-        // crop that destroys most pixels can still leave one intact tile.
+        // Crop-resistant fallback: tiled embedding keeps full copies, so one tile may survive.
         self.try_tiled_extraction_verify(
             &rgba,
             seed,
@@ -283,7 +246,6 @@ impl SteganographyProtector {
         )
     }
 
-    /// Check if bytes begin with v3 magic `[0x53, 0x45, 0x03]`.
     pub(crate) fn has_v3_magic(bytes: &[u8]) -> bool {
         bytes.len() >= 3
             && bytes[0] == V3_MAGIC[0]
@@ -342,7 +304,6 @@ impl SteganographyProtector {
             return None;
         }
 
-        // V3: check magic bytes first
         if payload.len() >= 3
             && payload[0] == V3_MAGIC[0]
             && payload[1] == V3_MAGIC[1]
@@ -457,23 +418,13 @@ impl SteganographyProtector {
         computed_mac.ct_eq(expected_mac).into()
     }
 
-    /// Computes a CRC32 checksum of the data, stored as 4 bytes (little-endian).
-    ///
-    /// CRC32 provides strong accidental corruption detection. For this library's
-    /// legal deterrence use case, forgability is irrelevant — the goal is detection,
-    /// not authentication. Use `verify_payload_integrity` with a non-empty `mac_key`
-    /// for HMAC-based verification when needed.
     pub(crate) fn compute_checksum(data: &[u8]) -> [u8; 4] {
         let mut hasher = Crc32Hasher::new();
         hasher.update(data);
         hasher.finalize().to_le_bytes()
     }
 
-    /// Verifies the CRC32 checksum of the ECC-encoded payload.
-    /// Tries v2 ECC size (96 data + 4 checksum = 100 bytes) first,
-    /// then v1 (72 data + 4 checksum = 76 bytes).
     pub(crate) fn verify_checksum(payload: &[u8]) -> bool {
-        // V3 payload: CRC32 over core header
         if payload.len() >= 3
             && payload[0] == V3_MAGIC[0]
             && payload[1] == V3_MAGIC[1]
@@ -499,9 +450,7 @@ impl SteganographyProtector {
                 && payload[total_length - auth_tag_len + 1] == expected[1]
                 && payload[total_length - auth_tag_len + 2] == expected[2]
                 && payload[total_length - auth_tag_len + 3] == expected[3]
-        }
-        // V2 ECC size first
-        else {
+        } else {
             let v2_ecc_len = V2_HEADER_SIZE * ecc::REPLICATION_FACTOR;
             if payload.len() >= v2_ecc_len + 4 {
                 let expected = Self::compute_checksum(&payload[..v2_ecc_len]);
@@ -513,7 +462,6 @@ impl SteganographyProtector {
                     return true;
                 }
             }
-            // Try v1 ECC size
             if payload.len() >= ecc::TOTAL_ECC_LEN + 4 {
                 let expected = Self::compute_checksum(&payload[..ecc::TOTAL_ECC_LEN]);
                 if payload[ecc::TOTAL_ECC_LEN] == expected[0]
@@ -524,7 +472,6 @@ impl SteganographyProtector {
                     return true;
                 }
             }
-            // Legacy: try 24-byte header + 4 checksum
             if payload.len() >= MIN_PAYLOAD_SIZE {
                 let expected = Self::compute_checksum(&payload[..24]);
                 if payload[24] == expected[0]
@@ -540,7 +487,6 @@ impl SteganographyProtector {
     }
 
     pub(crate) fn verify_payload_integrity(payload: &[u8], mac_key: &[u8]) -> bool {
-        // V3 payload: check magic bytes
         if payload.len() >= 3
             && payload[0] == V3_MAGIC[0]
             && payload[1] == V3_MAGIC[1]
@@ -558,9 +504,7 @@ impl SteganographyProtector {
             if total_length < crate::payload_v3::types::V3_CORE_SIZE + auth_tag_len {
                 return false;
             }
-            // The declared tag length must match the algorithm exactly; a
-            // zero-length or truncated HMAC tag would otherwise authenticate
-            // with any key (empty prefix compares equal to an empty slice).
+            // The tag length must match the algorithm exactly or any key would authenticate it.
             match auth_algo {
                 1 if auth_tag_len == 4 => {
                     let core_and_ext = &payload[..total_length - auth_tag_len];
@@ -596,16 +540,13 @@ impl SteganographyProtector {
         } else if mac_key.is_empty() {
             Self::verify_checksum(payload)
         } else {
-            // Try v2 MAC: 32-byte header + 8-byte MAC = 40 bytes
             if payload.len() >= V2_HEADER_SIZE + 8 {
                 Self::verify_payload_mac(
                     &payload[..V2_HEADER_SIZE],
                     mac_key,
                     &payload[V2_HEADER_SIZE..V2_HEADER_SIZE + 8],
                 )
-            }
-            // Legacy v1 MAC: 24-byte header + 8-byte MAC = 32 bytes
-            else if payload.len() >= 32 {
+            } else if payload.len() >= 32 {
                 Self::verify_payload_mac(&payload[..24], mac_key, &payload[24..32])
             } else {
                 false
@@ -613,11 +554,6 @@ impl SteganographyProtector {
         }
     }
 
-    /// Classify an invalid payload based on v3 auth_algo and provided key.
-    ///
-    /// Returns `AuthenticationKeyMissing` if the payload uses HMAC but no key
-    /// was provided, `AuthenticationFailed` if the payload uses HMAC but the
-    /// key was wrong, or `Invalid` for other failures.
     pub(crate) fn classify_auth_failure(payload: &[u8], mac_key: &[u8]) -> CandidateOutcome {
         if payload.len() > 30 && Self::has_v3_magic(payload) {
             let auth_algo = payload[29];
@@ -635,11 +571,6 @@ impl SteganographyProtector {
         }
     }
 
-    /// Classify the first 6 bytes of a potential v3 payload.
-    ///
-    /// Reads only magic (2), version (1), header_length (1), total_length (2).
-    /// Returns `Detected` with declared sizes when the prefix is valid.
-    /// Does NOT validate the full header — call `validate_v3_header` next.
     pub(crate) fn classify_v3_prefix(
         prefix: &[u8],
         limits: Option<&crate::resource_limits::ResourceLimits>,
@@ -678,11 +609,6 @@ impl SteganographyProtector {
         }
     }
 
-    /// Validate a full v3 header (beyond the6-byte prefix).
-    ///
-    /// `header_bytes` must be exactly `header_length` bytes long (the full
-    /// declared header, including the prefix). Returns a [`ValidatedV3Header`]
-    /// on success, or a [`V3PrefixResult`] error on any validation failure.
     pub(crate) fn validate_v3_header(
         header_bytes: &[u8],
         limits: Option<&crate::resource_limits::ResourceLimits>,
@@ -702,13 +628,6 @@ impl SteganographyProtector {
                 return Err(V3PrefixResult::ResourceLimitExceeded);
             }
         }
-        let total_bits = total_length
-            .checked_mul(8)
-            .ok_or(V3PrefixResult::Malformed(
-                PayloadMalformedReason::BitOverflow,
-            ))?;
-        let _ = total_bits;
-
         let auth_tag_length = if header_bytes.len() > 30 {
             let tag_len = header_bytes[30] as usize;
             if total_length < crate::payload_v3::types::V3_CORE_SIZE + tag_len {
@@ -786,14 +705,6 @@ impl SteganographyProtector {
         })
     }
 
-    /// Classify a set of extracted bytes as v3 header, legacy, or malformed.
-    ///
-    /// The bytes must be at least 6 bytes (to read `total_length` from
-    /// bytes 4-5). Returns the exact `header_length` and `total_length`
-    /// when v3 magic is present and the header is structurally valid.
-    ///
-    /// When `limits` is provided, validates `total_length` against
-    /// `limits.max_payload_bytes()` before returning `V3Detected`.
     pub(crate) fn classify_v3_probe(
         bytes: &[u8],
         limits: Option<&crate::resource_limits::ResourceLimits>,

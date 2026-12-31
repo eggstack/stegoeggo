@@ -6,9 +6,6 @@ use napi_derive::napi;
 use stegoeggo::RightsNotice as RustRightsNotice;
 
 /// The rights/legal notice written into output metadata.
-///
-/// Builders are immutable: each `with*` method returns a new notice, so a
-/// partially configured notice can be shared safely.
 #[derive(Clone, Debug)]
 #[napi]
 pub struct RightsNotice {

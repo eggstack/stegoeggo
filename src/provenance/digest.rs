@@ -1,10 +1,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
-/// A typed digest with algorithm identifier.
-///
-/// Encodes digests as `"algorithm:hex"` strings (e.g. `"sha256:e3b0c4..."`)
-/// so consumers never guess the hash function.
+/// Typed digest encoded as an `"algorithm:hex"` string so consumers never guess the hash function.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TypedDigest {
     /// Algorithm identifier (e.g. `"sha256"`, `"iscc"`, `"local"`).

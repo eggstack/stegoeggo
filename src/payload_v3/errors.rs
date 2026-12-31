@@ -16,19 +16,7 @@ pub enum PayloadV3ParseError {
     /// Payload version is not supported.
     #[error("Unsupported payload version: {0}")]
     UnsupportedVersion(u8),
-    /// Header length is shorter than the required core + key ID size.
-    ///
-    /// Raised when the declared `header_length` cannot hold the 32-byte core
-    /// plus the declared key ID.
-    ///
-    /// **Note on naming:** The variant name `HeaderExceedsTotal` is a
-    /// historical misname — the check compares the header length against
-    /// the minimum required `total_core = V3_CORE_SIZE + key_id_len`, not
-    /// against `total_length`. Renaming the variant would be a breaking
-    /// change, so it is preserved for semver compatibility. New callers
-    /// should pattern-match on the fields directly: `header < total` means
-    /// the header is too short to hold the core + key ID, not that the
-    /// header exceeds the total payload.
+    /// Header length is shorter than the required core + key ID size (historical misnomer: `header < total`).
     #[error("Header length {header} is shorter than the required core+key-id size {total}")]
     HeaderExceedsTotal {
         /// Declared header length.
@@ -79,19 +67,10 @@ pub enum PayloadV3ParseError {
     /// Authentication key was not provided but the payload requires one.
     #[error("Authentication key required but not provided")]
     MissingKey,
-    /// Authentication key was provided but HMAC verification failed.
-    ///
-    /// This indicates the supplied key does not match the key used during
-    /// embedding. It is distinct from [`PayloadV3ParseError::CorruptTag`],
-    /// which indicates the tag itself is structurally malformed.
+    /// Authentication key does not match the tag's key; structure is valid.
     #[error("Authentication failed: wrong key")]
     WrongKey,
-    /// Authentication tag is present but structurally invalid.
-    ///
-    /// The tag length does not match the expected length for the declared
-    /// algorithm, or the tag is truncated. This is distinct from
-    /// [`PayloadV3ParseError::WrongKey`], where the tag structure is correct
-    /// but the HMAC does not match.
+    /// Authentication tag is truncated or has the wrong length for its algorithm.
     #[error("Authentication tag is corrupt or truncated")]
     CorruptTag,
 }

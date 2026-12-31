@@ -1,12 +1,7 @@
 use crate::error::{Error, Result};
 use crate::types::DmiValue;
 
-/// PNG keywords used by StegoEggo for metadata ownership.
-///
-/// Shared by `png_has_stego_metadata`, `strip_stego_owned_png`, and
-/// `collect_stego_owned_png_keys` to ensure the three sites agree on what
-/// counts as StegoEggo-owned metadata. Standard legal keywords are namespaced
-/// because their unqualified form may belong to the image author.
+/// StegoEggo-owned PNG keywords; namespaced where an unqualified form may belong to the author.
 const STEGO_OWNED_PNG_KEYS: &[&[u8]] = &[
     b"X-Protection-Seed",
     b"DMI-PROHIBITED",
@@ -197,11 +192,7 @@ impl super::RightsMetadataProtector {
         seed: Option<u64>,
         limits: Option<&crate::ResourceLimits>,
     ) -> Result<Vec<u8>> {
-        // The seed reaches the file through the XMP chunk and the
-        // `X-Protection-Seed` text chunk in `metadata`. It is not
-        // duplicated into `Description`: that key belongs to the image
-        // author, and a second copy accumulated on every re-protection
-        // while letting `extract_seed_from_png` read a superseded seed.
+        // Seed stays out of author-owned Description so re-protection leaves no superseded copy.
         let injected_field_count = metadata.len() + usize::from(dmi.is_some());
         if let Some(lim) = limits {
             lim.check_metadata_field_count(injected_field_count)?;
@@ -229,9 +220,6 @@ impl super::RightsMetadataProtector {
     }
 
     pub(super) fn create_png_xmp_chunk(xmp_data: &[u8]) -> Result<Vec<u8>> {
-        // PNG iTXt chunk format (spec-compliant):
-        //   keyword\0 compression_flag(1) compression_method(1)
-        //   language_tag\0 translated_keyword\0 text
         let keyword = b"XML:com.adobe.xmp";
         let mut chunk_data = Vec::new();
         chunk_data.extend_from_slice(keyword);

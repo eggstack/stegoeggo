@@ -1,11 +1,6 @@
 #!/bin/sh
-# Generate (or verify) the committed C header from the Rust C ABI crate.
-#
-# Usage:
-#   bindings/c/scripts/generate-header.sh          # regenerate in place
-#   bindings/c/scripts/generate-header.sh --check  # fail on drift
-#
-# Requires: cbindgen 0.29.4 on PATH.
+# Generate (default) or verify (--check) the committed C header; requires cbindgen 0.29.4.
+# Usage: bindings/c/scripts/generate-header.sh [--check]
 
 set -eu
 
@@ -38,9 +33,10 @@ if ! cmp -s "$HDR_SYMS" "$CRATE_DIR/abi-v1-symbols.txt"; then
   diff "$CRATE_DIR/abi-v1-symbols.txt" "$HDR_SYMS" >&2 || true
   exit 1
 fi
+EXPECTED="$(wc -l < "$CRATE_DIR/abi-v1-symbols.txt" | tr -d ' ')"
 FUNCS="$(wc -l < "$HDR_SYMS" | tr -d ' ')"
-if [ "$FUNCS" != "90" ]; then
-  echo "error: generated header declares $FUNCS functions, expected 90" >&2
+if [ "$FUNCS" != "$EXPECTED" ]; then
+  echo "error: generated header declares $FUNCS functions, expected $EXPECTED" >&2
   exit 1
 fi
 

@@ -3,10 +3,6 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize as _;
 
 /// Explicit rights policy expressing data-mining intent.
-///
-/// This is the caller-facing representation of data-mining restrictions.
-/// It maps to [`DmiValue`] for serialization but is never inferred from
-/// processing intensity, output format, or channel selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum RightsPolicy {
@@ -89,14 +85,7 @@ impl RightsPolicy {
 pub enum HiddenMarkerMode {
     /// No LSB, DCT, Q-table, or tiled hidden marker work.
     Disabled,
-    /// Minimal seed-only marker:
-    /// - PNG / lossless WebP: fixed-position LSB seed in the first 64 RGB
-    ///   channels (no full v3 payload)
-    /// - JPEG: seed stored in quantization-table LSBs (no full DCT payload)
-    ///
-    /// This gives a canonical name to the existing legacy `Light` behavior
-    /// so the canonical plan path can represent seed-only intent without a
-    /// legacy side channel.
+    /// Minimal seed-only marker in PNG/WebP LSBs or JPEG Q-tables.
     SeedOnly,
     /// Existing non-tiled LSB/DCT behavior.
     BestEffort,
@@ -118,9 +107,6 @@ pub enum AuthenticationMode {
 }
 
 /// Explicit configuration of protection channels.
-///
-/// Each channel maps to concrete pipeline work. Invalid combinations
-/// are rejected during resolution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProtectionChannels {
     /// Whether to emit/merge canonical rights metadata.
@@ -178,32 +164,15 @@ pub struct ProcessingOptions {
     pub jpeg_quality: u8,
     /// Whether to produce progressive JPEG output.
     pub progressive_jpeg: bool,
-    /// Maximum image dimension in pixels.
-    /// Application-level maximum dimension. `ResourceLimits::max_width` and
-    /// `max_height` are always enforced as an additional hard bound.
+    /// Application-level maximum dimension in pixels; resource limits still apply.
     pub max_dimension: Option<u32>,
     /// Metadata update policy for re-processing.
     pub metadata_update_policy: MetadataUpdatePolicy,
     /// Caller-supplied steganographic redundancy override (1..=10).
-    ///
-    /// When `None`, the executor derives redundancy from intensity via
-    /// [`ResolvedProtectionPlan::effective_redundancy`] (the same derivation
-    /// the legacy `ProtectionContext::effective_redundancy` used).
     pub stego_redundancy: Option<usize>,
     /// Caller-supplied 4-byte truncated content hash for provenance linkage.
-    ///
-    /// Embedded in v3 payload generation so the same payload that survives
-    /// lossy recompression also carries the provenance link. When `None`,
-    /// the v3 payload zeroes the content-hash slot (matching legacy
-    /// non-content-hash fixtures).
     pub content_hash: Option<[u8; 4]>,
-    /// Caller-supplied override for the auto-computed `notice_applied_at`
-    /// timestamp.
-    ///
-    /// `None` means "use wall-clock at execution time". Carried through
-    /// [`ResolvedProtectionPlan`] so deterministic test fixtures and the
-    /// legacy `ProtectionContext::with_timestamp_override` path produce
-    /// identical notice timestamps.
+    /// Caller-supplied override for the auto-computed notice timestamp.
     pub timestamp_override: Option<String>,
 }
 
@@ -222,9 +191,7 @@ impl Default for ProcessingOptions {
     }
 }
 
-/// A validated protection request combining rights notice, policy, channels, and processing options.
-///
-/// This is the primary entry point for the new request-based API.
+/// Validated protection request combining notice, policy, channels, and options.
 #[derive(Debug, Clone)]
 pub struct ProtectionRequest {
     notice: RightsNotice,
@@ -281,8 +248,7 @@ impl ProtectionRequest {
         self
     }
 
-    /// Sets embedding intensity. Finite values are clamped to `0.0..=1.0`;
-    /// non-finite values are stored and rejected when the request is resolved.
+    /// Sets embedding intensity.
     #[must_use]
     pub fn with_intensity(mut self, intensity: f32) -> Self {
         self.intensity = if intensity.is_finite() {
@@ -349,38 +315,21 @@ impl ProtectionRequest {
         self
     }
 
-    /// Sets the caller-supplied stego redundancy override. Invalid values are
-    /// rejected during request resolution.
-    ///
-    /// When set, this value reaches the canonical executor unchanged instead
-    /// of being derived from intensity. Range 1..=10.
+    /// Sets the stego redundancy override; invalid values are rejected during resolution.
     #[must_use]
     pub fn with_stego_redundancy(mut self, redundancy: usize) -> Self {
         self.processing.stego_redundancy = Some(redundancy);
         self
     }
 
-    /// Sets the caller-supplied 4-byte content hash for provenance linkage.
-    ///
-    /// Reaches the v3 payload generator unchanged. When not set, the v3
-    /// payload uses zero in the content-hash slot.
+    /// Sets the 4-byte content hash for provenance linkage.
     #[must_use]
     pub fn with_content_hash(mut self, hash: [u8; 4]) -> Self {
         self.processing.content_hash = Some(hash);
         self
     }
 
-    /// Sets the caller-supplied timestamp override for the notice-applied-at
-    /// timestamp. Replaces the auto-computed wall-clock timestamp.
-    ///
-    /// Without an override and without an explicit
-    /// `LegalMetadata::notice_applied_at`, `resolve_request` injects the
-    /// current wall-clock time, so a second `resolve_request` over the same
-    /// `ProtectionRequest` will produce a different `notice_applied_at`.
-    /// Callers that need a deterministic `effective_notice` (for example
-    /// conformance snapshots or CI golden-file comparisons) must set
-    /// `timestamp_override` or supply an explicit
-    /// `LegalMetadata::notice_applied_at`.
+    /// Sets the timestamp override for the notice-applied-at timestamp.
     #[must_use]
     pub fn with_timestamp_override(mut self, ts: impl Into<String>) -> Self {
         self.processing.timestamp_override = Some(ts.into());
@@ -448,9 +397,6 @@ impl ProtectionRequest {
     }
 
     /// Creates a protection request from a preset, notice, and policy.
-    ///
-    /// The preset determines the channel configuration. Additional options
-    /// can be chained with builder methods.
     #[must_use]
     pub fn from_preset(
         preset: ProtectionPreset,
@@ -461,10 +407,7 @@ impl ProtectionRequest {
     }
 }
 
-/// An immutable, validated execution plan produced by resolving a [`ProtectionRequest`].
-///
-/// Pipeline stages consume this plan rather than repeatedly querying
-/// mutable/optional context fields.
+/// Validated execution plan produced by resolving a [`ProtectionRequest`].
 #[derive(Debug, Clone)]
 pub struct ResolvedProtectionPlan {
     effective_policy: RightsPolicy,
@@ -573,18 +516,7 @@ impl ResolvedProtectionPlan {
         !self.channels.has_stego() && self.channels.rights_metadata
     }
 
-    /// Returns the effective stego redundancy used by this plan.
-    ///
-    /// When the caller supplied an explicit `stego_redundancy` via
-    /// [`ProtectionRequest::with_stego_redundancy`] / the
-    /// [`ProcessingOptions::stego_redundancy`] field, that value is used
-    /// clamped to `1..=10` as defense-in-depth (plans are validated at
-    /// resolution time, so out-of-range values are rejected before this).
-    /// Otherwise redundancy is derived from [`Self::intensity`] using the
-    /// same thresholds as the legacy `ProtectionContext::effective_redundancy`:
-    /// - `intensity < 0.3` → 1
-    /// - `intensity < 0.7` → 2
-    /// - `intensity >= 0.7` → 3
+    /// Returns the effective stego redundancy; derives from intensity when unset.
     #[must_use]
     pub fn effective_redundancy(&self) -> usize {
         if let Some(r) = self.processing.stego_redundancy {
@@ -612,24 +544,6 @@ impl ResolvedProtectionPlan {
         self.processing.timestamp_override.as_deref()
     }
 
-    /// Build a [`PayloadEmissionContext`] for the given embed path.
-    ///
-    /// The caller must provide the actual [`crate::stego::EmbedPath`] after output format
-    /// and embed path selection. The `progressive_output` field is set from
-    /// the plan's progressive JPEG setting — the caller must override it to
-    /// `false` if the actual embed path fell back to Q-table seed only.
-    #[must_use]
-    #[allow(dead_code)]
-    pub(crate) fn payload_emission_context(
-        &self,
-        embed_path: crate::stego::EmbedPath,
-    ) -> PayloadEmissionContext {
-        PayloadEmissionContext::from_plan(self, embed_path)
-    }
-
-    /// Construct a resolved plan from validated parts.
-    ///
-    /// This is crate-internal — external code should use [`resolve_request`](crate::resolve_request).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         effective_policy: RightsPolicy,
@@ -681,10 +595,6 @@ impl Drop for ResolvedProtectionPlan {
 }
 
 /// Executable presets that expand into concrete channel configurations.
-///
-/// Each preset deterministically maps to [`ProtectionChannels`] plus
-/// validation expectations. This replaces the non-executable
-/// [`EvidenceProfile`] for new request-based API usage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ProtectionPreset {
@@ -694,10 +604,7 @@ pub enum ProtectionPreset {
     LegalNoticeWithStego,
     /// Metadata + hidden marker + HMAC authentication. MAC key required.
     AuthenticatedProvenance,
-    /// All available channels. MAC key required: a request built from this
-    /// preset without a key fails resolution with `Error::Config`.
-    /// (Unlike the legacy `EvidenceProfile::Maximal`, which degrades to a
-    /// `MissingMacKey` warning when no key is present.)
+    /// All available channels; resolution fails without a MAC key.
     Maximal,
 }
 
@@ -738,8 +645,7 @@ impl ProtectionPreset {
     }
 }
 
-/// Describes which channels were requested, executed, and degraded
-/// during processing. Returned alongside the processed bytes.
+/// Describes which channels were requested, executed, and degraded during processing.
 #[derive(Debug, Clone, Default)]
 pub struct ExecutionReport {
     /// The effective rights policy after resolution.

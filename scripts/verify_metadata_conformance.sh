@@ -1,27 +1,11 @@
 #!/usr/bin/env bash
-# verify_metadata_conformance.sh — External metadata conformance check (thin wrapper)
-#
-# Delegates semantic conformance checks to the Rust conformance harness.
-# The harness performs internal extraction, external parser comparison,
-# namespace-aware XMP validation, and cross-format semantic comparison.
-#
-# Usage:
-#   ./scripts/verify_metadata_conformance.sh [OPTIONS]
-#
-# Options:
-#   --strict          Fail if required tools are missing (default: skip external checks)
-#   --format FMT      Filter by format (png, jpeg, webp)
-#   --all-formats     Check all formats (default behavior)
-#   --json PATH       Write machine-readable JSON report to PATH
-#   --fixtures PATH   Path to fixtures directory (default: tests/fixtures/conformance)
-#   --manifest PATH   Path to fixture manifest (default: tests/fixtures/conformance/manifest.toml)
-#
-# Exit codes:
-#   0 — All checks passed
-#   1 — Missing required tool (strict mode) or usage error
-#   2 — One or more conformance checks failed
+# Conformance wrapper around stegoeggo-conformance.
+# Exit: 0 pass, 1 usage/conformance failure, 2 config/strict preflight/build failure,
+# 3 digest, 4 coverage, 5 internal.
 
 set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -31,9 +15,9 @@ NC='\033[0m'
 HARNESS=""
 STRICT=""
 JSON_PATH=""
-FIXTURES_DIR="tests/fixtures/conformance"
-MANIFEST_PATH="tests/fixtures/conformance/manifest.toml"
-FORMAT_FILTER=""
+FIXTURES_DIR="$ROOT_DIR/tests/fixtures/conformance"
+MANIFEST_PATH="$ROOT_DIR/tests/fixtures/conformance/manifest.toml"
+FORMAT_ARGS=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -61,8 +45,8 @@ while [ $# -gt 0 ]; do
                 echo "Error: --format requires a format (png, jpeg, webp)"
                 exit 1
             fi
-            FORMAT_FILTER="--format $2"; shift 2 ;;
-        --all-formats) FORMAT_FILTER=""; shift ;;
+            FORMAT_ARGS=(--format "$2"); shift 2 ;;
+        --all-formats) FORMAT_ARGS=(); shift ;;
         -h|--help)
             echo "Usage: $0 [--strict] [--json PATH] [--fixtures PATH] [--manifest PATH] [--format FMT] [--all-formats]"
             exit 0
@@ -77,10 +61,10 @@ done
 find_harness() {
     if command -v stegoeggo-conformance &>/dev/null; then
         echo "stegoeggo-conformance"
-    elif [ -f "target/release/stegoeggo-conformance" ]; then
-        echo "target/release/stegoeggo-conformance"
-    elif [ -f "target/debug/stegoeggo-conformance" ]; then
-        echo "target/debug/stegoeggo-conformance"
+    elif [ -x "$ROOT_DIR/target/release/stegoeggo-conformance" ]; then
+        echo "$ROOT_DIR/target/release/stegoeggo-conformance"
+    elif [ -x "$ROOT_DIR/target/debug/stegoeggo-conformance" ]; then
+        echo "$ROOT_DIR/target/debug/stegoeggo-conformance"
     else
         echo ""
     fi
@@ -105,11 +89,15 @@ check_harness() {
     HARNESS=$(find_harness)
     if [ -z "$HARNESS" ]; then
         echo "Building conformance harness..."
-        if ! cargo build --release --bin stegoeggo-conformance 2>&1; then
+        if ! cargo build --release \
+            --manifest-path "$ROOT_DIR/Cargo.toml" \
+            --package stegoeggo \
+            --features conformance \
+            --bin stegoeggo-conformance 2>&1; then
             echo "Error: failed to build conformance harness"
             exit 2
         fi
-        HARNESS="target/release/stegoeggo-conformance"
+        HARNESS="$ROOT_DIR/target/release/stegoeggo-conformance"
     fi
 }
 
@@ -119,6 +107,10 @@ check_tool "convert" "brew install imagemagick (macOS) or apt install imagemagic
 check_tool "vips" "brew install vips (macOS) or apt install libvips-tools (Linux)"
 
 if [ ! -d "$FIXTURES_DIR" ]; then
+    if [ -n "$STRICT" ]; then
+        echo -e "${RED}Error: fixtures directory not found at $FIXTURES_DIR${NC}" >&2
+        exit 2
+    fi
     echo -e "${YELLOW}Warning: fixtures directory not found at $FIXTURES_DIR${NC}"
     echo "No fixtures to check. Conformance suite is empty."
     exit 0
@@ -126,19 +118,25 @@ fi
 
 check_harness
 
-EXTRA_ARGS=""
+HARNESS_ARGS=(--fixtures "$FIXTURES_DIR")
+if [ -n "$STRICT" ]; then
+    HARNESS_ARGS+=(--strict)
+fi
+if [ "${#FORMAT_ARGS[@]}" -gt 0 ]; then
+    HARNESS_ARGS+=("${FORMAT_ARGS[@]}")
+fi
 if [ -n "$JSON_PATH" ]; then
-    EXTRA_ARGS="$EXTRA_ARGS --json $JSON_PATH"
+    HARNESS_ARGS+=(--json "$JSON_PATH")
 fi
 if [ -f "$MANIFEST_PATH" ]; then
-    EXTRA_ARGS="$EXTRA_ARGS --manifest $MANIFEST_PATH"
+    HARNESS_ARGS+=(--manifest "$MANIFEST_PATH")
 fi
 
 echo "Running conformance harness..."
 echo ""
 
 set +e
-$HARNESS --fixtures "$FIXTURES_DIR" $STRICT $FORMAT_FILTER $EXTRA_ARGS
+"$HARNESS" "${HARNESS_ARGS[@]}"
 EXIT_CODE=$?
 set -e
 

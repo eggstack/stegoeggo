@@ -4,25 +4,7 @@ use crate::detached::manifest::DetachedManifest;
 use crate::provenance::ProvenanceClaim;
 use image::GenericImageView;
 
-/// Create a detached manifest from image bytes and a provenance claim.
-///
-/// Computes the instance digest (SHA-256 of image bytes), populates
-/// source facts from the image, and assembles a manifest ready for
-/// signing.
-///
-/// # Arguments
-///
-/// * `image_bytes` - Raw image bytes.
-/// * `claim` - A partially populated provenance claim. The `instance_digest`,
-///   `format`, `width`, `height`, and `file_size` fields will be overwritten.
-///
-/// # Returns
-///
-/// A [`DetachedManifest`] with the claim populated and ready for signing.
-///
-/// # Errors
-///
-/// Returns an error if the image cannot be decoded to determine dimensions.
+/// Create a detached manifest from image bytes, populating digest and source facts.
 pub fn create_manifest_from_image(
     image_bytes: &[u8],
     mut claim: ProvenanceClaim,
@@ -41,10 +23,7 @@ pub fn create_manifest_from_image(
     Ok(DetachedManifest::new(claim))
 }
 
-/// Create a detached manifest from image bytes with a pre-computed claim.
-///
-/// Like [`create_manifest_from_image`], but accepts a fully populated
-/// claim and only adds the instance digest and source facts.
+/// Like [`create_manifest_from_image`], accepting a pre-populated claim.
 pub fn create_manifest_with_claim(
     image_bytes: &[u8],
     claim: ProvenanceClaim,

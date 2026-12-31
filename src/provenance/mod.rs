@@ -1,7 +1,4 @@
-//! Provenance claim model for rights/provenance assertions about images.
-//!
-//! Provides a canonical, deterministic serializable type shared by
-//! embedded payloads and detached manifests.
+//! Provenance claim model shared by embedded payloads and detached manifests.
 
 mod canonical;
 mod claim;

@@ -26,58 +26,23 @@ mod legacy;
 mod marker;
 mod verify;
 
-/// Legacy V1 payload parsing threshold: 24-byte header + 4-byte CRC32 checksum.
 const MIN_PAYLOAD_SIZE: usize = 28;
-/// V1 ECC-encoded payload size: 72 bytes (24 data × 3 replication) + 4 bytes CRC32.
 const ECC_PAYLOAD_SIZE_V1: usize = ecc::TOTAL_ECC_LEN + 4;
-/// V2 header size: 32 bytes.
 pub(crate) const V2_HEADER_SIZE: usize = 32;
-/// V2 ECC-encoded payload size: 96 bytes (32 data × 3 replication) + 4 bytes CRC32.
 const ECC_PAYLOAD_SIZE_V2: usize = V2_HEADER_SIZE * ecc::REPLICATION_FACTOR + 4;
-/// Bit length of the V2 ECC-encoded payload.
 pub(crate) const ECC_PAYLOAD_BITS_V2: usize = ECC_PAYLOAD_SIZE_V2 * 8;
-/// Legacy ECC payload bits (V1, kept for backward-compatible extraction).
 const ECC_PAYLOAD_BITS: usize = ECC_PAYLOAD_SIZE_V1 * 8;
-/// V3 payload size: CRC32 mode (32-byte core + 4-byte CRC32 = 36 bytes).
 const V3_CRC_PAYLOAD_SIZE: usize = crate::payload_v3::types::V3_CORE_SIZE + 4;
-/// V3 payload bits for CRC32 mode.
 pub(crate) const V3_CRC_PAYLOAD_BITS: usize = V3_CRC_PAYLOAD_SIZE * 8;
-/// V3 payload size: HMAC mode (32-byte core + 16-byte HMAC = 48 bytes).
 const V3_HMAC_PAYLOAD_SIZE: usize = crate::payload_v3::types::V3_CORE_SIZE + 16;
-/// V3 payload bits for HMAC mode.
 pub(crate) const V3_HMAC_PAYLOAD_BITS: usize = V3_HMAC_PAYLOAD_SIZE * 8;
 
-/// Payload versions recognized by `parse_stego_payload`.
-///
-/// V3 payloads are dispatched by their magic bytes before this list is
-/// consulted, so no per-version match arm exists for `3` in
-/// `parse_stego_payload`; the loop there only routes legacy versions.
-/// Keeping a version in this slice keeps images protected by older
-/// releases parseable. Removing a version from this slice will make
-/// previously-protected images un-parseable. Only remove a version when
-/// you are confident no surviving protected image still uses it.
+/// Legacy versions still accepted; removing one makes older protected images unparseable.
 const SUPPORTED_PAYLOAD_VERSIONS: &[u8] = &[1, 2, 3];
 
-/// Common test/dev seeds tried when metadata seed is unavailable.
-///
-/// Only available with the `test-seeds` feature flag. These are only useful
-/// for images protected with one of these known seeds. Images protected with
-/// `generate_random_seed()` (the default) will NOT be found via fallback —
-/// they rely on metadata seed extraction or DCT Q-table seed for verification.
-/// Production deployments should use explicit seeds or rely on the
-/// metadata-based extraction path.
 #[cfg(feature = "test-seeds")]
 const FALLBACK_SEEDS: &[u64] = &[42, 0, 1, 12345, 99999, 123456789];
 
-/// Outcome for stego payload candidate extraction used by the verification
-/// path. Distinguishing `Invalid` from `NotFound` lets
-/// [`VerificationStatus::Invalid`] actually surface when a structurally
-/// plausible payload is present but its HMAC/checksum fails (e.g. wrong
-/// MAC key, bit-level corruption).
-///
-/// V3-specific variants distinguish header-driven failure modes from legacy
-/// corruption, enabling structured reporting for missing authentication keys,
-/// failed authentication, malformed headers, and unsupported versions.
 #[derive(Debug)]
 pub(crate) enum CandidateOutcome {
     Valid(Vec<u8>),
@@ -96,28 +61,20 @@ pub(crate) enum CandidateProvenance {
     Unstructured,
 }
 
-/// Number of bytes in the v3 prefix: magic (2) + version (1) + header_length (1) + total_length (2).
 const V3_PREFIX_BYTES: usize = 6;
 
-/// Result of classifying the first6 bytes of a potential v3 payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum V3PrefixResult {
-    /// Valid v3 prefix; `header_length` and `total_length` are the declared sizes.
     Detected {
         header_length: usize,
         total_length: usize,
     },
-    /// Bytes do not begin with v3 magic — legacy payload.
     NotV3,
-    /// v3 magic found but version is unsupported.
     UnsupportedVersion(u8),
-    /// v3 magic found but prefix fields are malformed.
     Malformed(PayloadMalformedReason),
-    /// v3 payload exceeds resource limits.
     ResourceLimitExceeded,
 }
 
-/// Reason a v3 prefix or header is malformed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)]
 pub(crate) enum PayloadMalformedReason {
@@ -135,7 +92,6 @@ pub(crate) enum PayloadMalformedReason {
     ExtensionFlagMismatch,
 }
 
-/// Validated v3 header fields extracted after the prefix stage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ValidatedV3Header {
     pub header_length: usize,
@@ -147,25 +103,18 @@ pub(crate) struct ValidatedV3Header {
     pub flags: crate::payload_v3::types::PayloadFlags,
 }
 
-/// Result of probing extracted bytes for a v3 header (legacy name retained for call-site compatibility).
 #[derive(Debug)]
 #[allow(dead_code)]
 pub(crate) enum V3ProbeResult {
-    /// Valid v3 header found; `total_length` is the exact payload size in bytes.
     V3Detected {
         header_length: usize,
         total_length: usize,
         total_bits: usize,
     },
-    /// Bytes do not begin with v3 magic — legacy payload.
     NotV3,
-    /// v3 magic found but header is malformed (invalid lengths, fields).
     MalformedV3,
-    /// v3 magic found but version is unsupported.
     UnsupportedVersion(u8),
-    /// v3 payload exceeds operation resource limits.
     ResourceLimitExceeded,
-    /// Image too small to extract the probe bits.
     InsufficientCapacity,
 }
 
@@ -183,28 +132,7 @@ pub(crate) struct ExtractionTrace {
 pub use crate::stego::DEFAULT_TILE_SIZE;
 pub use stegoeggo_stego::application_support::tile_seed;
 
-/// Steganographic protection: embeds hidden payloads in image pixels or DCT coefficients.
-///
-/// For PNG/WebP images, uses LSB (Least Significant Bit) embedding with pseudo-random
-/// pixel selection. WebP support is **lossless-only**: lossy WebP re-encoding destroys
-/// LSBs. For JPEG images, uses F5-style DCT coefficient embedding and quantization
-/// table seed storage.
-///
-/// The embedded payload contains protection metadata (level, seed, intensity, timestamp)
-/// and is verified via checksum or HMAC-SHA256 when a MAC key is configured.
-///
-/// # Extraction
-///
-/// Use [`extract_payload`](Self::extract_payload) or
-/// [`extract_payload_with_key`](Self::extract_payload_with_key) to recover the
-/// embedded metadata. For quick checks, use [`verify_payload`](Self::verify_payload).
-///
-/// # JPEG Behavior
-///
-/// When called through [`apply_bytes`](crate::traits::Protector::apply_bytes) on JPEG
-/// input, the protector uses `apply_dct_stego_bytes`,
-/// which stores the seed in quantization tables when those tables are preserved and
-/// applies F5 DCT coefficient embedding for baseline JPEGs.
+/// Embeds and extracts hidden protection payloads in pixels (LSB) or JPEG DCT coefficients.
 pub struct SteganographyProtector {
     limits: ResourceLimits,
 }
@@ -279,9 +207,6 @@ impl Protector for SteganographyProtector {
 }
 
 /// Extracted steganographic payload containing protection metadata.
-///
-/// Returned by [`SteganographyProtector::extract_payload`] and related methods.
-/// All fields are private — use getter methods to access values.
 #[derive(Debug, Clone)]
 pub struct StegoPayload {
     protection_level: u8,
@@ -325,28 +250,19 @@ impl StegoPayload {
         self.tiled
     }
 
-    /// Truncated content hash (4 bytes) for linking to the original image.
-    ///
-    /// Present in v2 payloads. Derived from the ISCC content code or a
-    /// truncated SHA-256 of the image pixels. `None` for v1 payloads.
+    /// Truncated content hash for linking to the original image; v2 only.
     #[must_use]
     pub fn content_hash(&self) -> Option<[u8; 4]> {
         self.content_hash
     }
 
-    /// The DMI (Data Mining Inhibitor) value, if set.
-    ///
-    /// Present in v2 payloads. Indicates the AI training restrictions
-    /// encoded in the payload. `None` for v1 payloads or when not set.
+    /// DMI value encoded in the payload; v2 only.
     #[must_use]
     pub fn dmi_value(&self) -> Option<crate::types::DmiValue> {
         self.dmi_value
     }
 
-    /// Raw extracted payload bytes (before ECC decoding and truncation).
-    ///
-    /// Used for digest comparison in detached manifest verification.
-    /// `None` when the payload was extracted from parsed fields only.
+    /// Raw bytes before ECC decoding, for detached manifest digest comparison.
     #[must_use]
     pub fn raw_payload(&self) -> Option<&[u8]> {
         self.raw_payload.as_deref()
@@ -403,8 +319,6 @@ mod tests {
         let config = Arc::new(ProtectionConfig::new().with_mac_key(key.to_vec()));
         ProtectionContext::new(0.5, seed).with_config(config)
     }
-
-    // ── Checksum ──────────────────────────────────────────────────────
 
     #[test]
     fn compute_checksum_deterministic() {
@@ -509,8 +423,7 @@ mod tests {
         let outcome = protector.verify_extract_with_redundancy(&img, seed, &[]);
         assert!(matches!(outcome, CandidateOutcome::Valid(_)));
 
-        // The v2 envelope carries only an unkeyed CRC32, so supplying a key
-        // must not be able to authenticate it through the legacy ECC shortcut.
+        // v2 ECC carries only unkeyed CRC32; a supplied key must not authenticate it.
         for key in [&b"correct-key"[..], &b"wrong-key"[..]] {
             let keyed = protector.verify_extract_with_redundancy(&img, seed, key);
             assert!(
@@ -519,8 +432,6 @@ mod tests {
             );
         }
     }
-
-    // ── HMAC ──────────────────────────────────────────────────────────
 
     #[test]
     fn compute_payload_mac_deterministic() {
@@ -588,8 +499,6 @@ mod tests {
         ));
     }
 
-    // ── Payload integrity ─────────────────────────────────────────────
-
     #[test]
     fn verify_payload_integrity_checksum_mode() {
         let protector = SteganographyProtector::new();
@@ -649,8 +558,6 @@ mod tests {
             &[0u8; 30], b"key"
         ));
     }
-
-    // ── Payload generation ────────────────────────────────────────────
 
     #[test]
     fn generate_payload_checksum_mode_length() {
@@ -727,7 +634,6 @@ mod tests {
         let protector = SteganographyProtector::new();
         let ctx = ctx_no_mac(42);
         let payload = protector.generate_payload_from_ctx(&ctx);
-        // V3: channels field at bytes 8-9 encodes protection info
         let channels = u16::from_le_bytes([payload[8], payload[9]]);
         assert_ne!(
             channels, 0,
@@ -742,11 +648,6 @@ mod tests {
         let b = protector.generate_payload_from_ctx(&ctx_no_mac(2));
         assert_ne!(a[11..19], b[11..19]); // seed bytes differ in v3
     }
-
-    // ── Embed/extract via public API ───────────────────────────────────
-    // Internal embed_lsb/extract_lsb use different seed derivation,
-    // so we test through the public apply() + extract_payload() API
-    // which correctly matches seeds.
 
     #[test]
     fn lsb_embed_extract_png() {
@@ -857,8 +758,6 @@ mod tests {
         assert!(protector.extract_lsb(&img, 256, 42).is_none());
     }
 
-    // ── StegoPayload parsing ──────────────────────────────────────────
-
     #[test]
     fn parse_stego_payload_valid() {
         let protector = SteganographyProtector::new();
@@ -919,9 +818,6 @@ mod tests {
 
     #[test]
     fn migration_path_v1_still_parses_after_v2_introduced() {
-        // Simulate a v1 payload embedded before a hypothetical v2 lands.
-        // The extractor must still parse it because v1 remains in
-        // SUPPORTED_PAYLOAD_VERSIONS.
         let mut v1_payload = vec![0u8; 24];
         v1_payload[0] = 1; // version 1
         v1_payload[1] = 2; // Standard protection level
@@ -933,8 +829,6 @@ mod tests {
         assert_eq!(parsed.seed(), 0xDEADBEEF);
         assert_eq!(parsed.protection_level(), 2);
     }
-
-    // ── Extract with redundancy via public API ────────────────────────
 
     #[test]
     fn extract_with_redundancy_finds_payload() {
@@ -975,8 +869,6 @@ mod tests {
             .extract_payload_with_key(&result, b"wrong-key")
             .is_none());
     }
-
-    // ── Protector trait ───────────────────────────────────────────────
 
     #[test]
     fn protector_apply_changes_image() {
@@ -1034,8 +926,6 @@ mod tests {
         assert!(p.verify_payload(&decoded));
     }
 
-    // ── DCT stego edge cases ──────────────────────────────────────────
-
     #[test]
     fn dct_stego_rejects_non_jpeg() {
         let protector = SteganographyProtector::new();
@@ -1052,15 +942,12 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // ── Extract seed from image ───────────────────────────────────────
-
     #[test]
     fn extract_seed_from_protected_image() {
         let meta = RightsMetadataProtector::new();
         let img = make_large_test_image();
         let ctx = ctx_no_mac(42);
 
-        // Encode to PNG bytes, then apply metadata trap via apply_bytes
         let png_bytes = crate::util::image::encode_image(
             &DynamicImage::ImageRgba8(img),
             image::ImageFormat::Png,
@@ -1072,8 +959,6 @@ mod tests {
             RightsMetadataProtector::extract_seed_from_image_with_limits(&with_metadata, None);
         assert_eq!(extracted, Some(42));
     }
-
-    // ── Full round-trip with MAC key ──────────────────────────────────
 
     #[test]
     fn full_roundtrip_mac_embed_extract_verify() {
@@ -1117,8 +1002,6 @@ mod tests {
         let result = protector.apply(&dyn_img, &ctx).unwrap();
         assert!(protector.verify_payload(&result));
     }
-
-    // ── Redundancy embedding tests ──────────────────────────────────────
 
     #[test]
     fn jpeg_stego_redundancy_extraction_succeeds() {
@@ -1167,8 +1050,6 @@ mod tests {
         );
     }
 
-    // ── Tile seed derivation ───────────────────────────────────────────
-
     #[test]
     fn tile_seed_is_deterministic() {
         let a = tile_seed(42, 3, 7);
@@ -1199,9 +1080,6 @@ mod tests {
 
     #[test]
     fn tile_seed_collisions_rare() {
-        // Smoke test: 64 distinct (x, y) tiles with the same master seed
-        // should produce 64 distinct per-tile seeds. With 64-bit splitmix64
-        // output, a collision is astronomically unlikely.
         let mut seen = std::collections::HashSet::new();
         for x in 0..8 {
             for y in 0..8 {
@@ -1211,16 +1089,10 @@ mod tests {
         assert_eq!(seen.len(), 64);
     }
 
-    // ── Tiled embed/extract ───────────────────────────────────────────
-
     fn tileable_test_image() -> RgbaImage {
         make_high_entropy_test_image(128, 128)
     }
 
-    /// Build a real, integrity-protected payload from a context. The
-    /// tiled extractor's integrity check (`try_ecc_decode` /
-    /// `verify_payload_integrity`) requires a real payload — synthetic
-    /// `vec![byte; N]` patterns won't pass the CRC32 check.
     fn real_payload(seed: u64) -> Vec<u8> {
         let ctx = ctx_no_mac(seed);
         SteganographyProtector::new().generate_payload_from_ctx(&ctx)
@@ -1260,7 +1132,6 @@ mod tests {
         )
         .unwrap()
         .output;
-        // Crop to the second tile (aligned offset, x0=64, y0=0).
         let cropped = SteganographyProtector::crop_rgba(&embedded, 64, 0, 64, 64);
 
         let recovered = protector
@@ -1282,11 +1153,6 @@ mod tests {
         )
         .unwrap()
         .output;
-        // Crop with a 32-px offset (a 32 is a half-tile, NOT on a 64-px tile
-        // boundary). The 96x96 window fully contains tile (1, 1) at original
-        // (64, 64)-(127, 127). The embedded tile must still be recoverable
-        // because the per-tile seed is grid-coordinate-based, not image-
-        // coordinate-based.
         let cropped = SteganographyProtector::crop_rgba(&embedded, 32, 32, 96, 96);
 
         let recovered = protector
@@ -1308,9 +1174,6 @@ mod tests {
         )
         .unwrap()
         .output;
-        // Crop a region smaller than the full image but large enough to
-        // contain tile (0, 0) entirely. Tile (0, 0) is at original
-        // (0, 0)-(63, 63) and is fully captured by this crop.
         let cropped = SteganographyProtector::crop_rgba(&embedded, 0, 0, 96, 128);
 
         let recovered = protector
@@ -1333,8 +1196,6 @@ mod tests {
         )
         .unwrap()
         .output;
-        // Crop with a 32-px offset; the 96x96 window fully contains tile
-        // (1, 1) at original (64, 64)-(127, 127).
         let cropped = SteganographyProtector::crop_rgba(&embedded, 32, 32, 96, 96);
 
         let recovered = protector
@@ -1361,8 +1222,6 @@ mod tests {
         .unwrap()
         .output;
 
-        // max_origins = 1 should still find a payload from a no-crop case
-        // because the (0, 0) origin is in the deterministic scan order.
         let recovered = protector
             .extract_lsb_tiled_candidates(&embedded, 42, 64, 1, &[])
             .expect("max_origins=1 should still find payload at (0, 0) origin");
@@ -1371,10 +1230,6 @@ mod tests {
 
     #[test]
     fn embed_lsb_tiled_zero_tile_size_falls_back() {
-        // Stable `TileConfig` rejects zero tile sizes with `InvalidConfig`.
-        // The "tiling disabled" sentinel lives at the application routing
-        // layer (callers filter `tile_size > 0` and use the non-tiled path),
-        // not in the generic carrier.
         let result = crate::stego::TileConfig::try_new(42, 0);
         assert!(result.is_err());
     }
@@ -1392,9 +1247,6 @@ mod tests {
 
     #[test]
     fn embed_lsb_tiled_extract_via_public_api_after_crop() {
-        // End-to-end: protect with tiling, crop, then extract through the
-        // public API. This exercises the verification chain integration
-        // (verify_payload_with_seed + tiled fallback).
         let protector = SteganographyProtector::new();
         let img = tileable_test_image();
         let ctx = ProtectionContext::new(0.5, 42).with_tile_size(64);
@@ -1424,25 +1276,9 @@ mod tests {
         )
         .unwrap()
         .output;
-        // Crop by 4 pixels (not aligned with 64px tile boundary) but large
-        // enough that the window still fully contains tile (1, 1) at
-        // original (64, 64)-(127, 127). The extraction scans grid
-        // coordinates in 64px increments, so it finds the tile even though
-        // the crop origin is misaligned.
         let cropped = SteganographyProtector::crop_rgba(&embedded, 4, 4, 124, 124);
 
         let recovered = protector.extract_lsb_tiled_candidates(&cropped, 42, 64, 64, &[]);
-        // The extractor tries grid coordinates (base_x + dx, base_y + dy)
-        // for dx, dy in 0..=2. For origin (0,0) in the cropped image,
-        // base = (0, 0) and it tries grids (0,0), (0,1), (1,0), (1,1).
-        // Grid (1,1) corresponds to tile (1,1) at original (64,64), but
-        // the cropped image at origin (0,0) reads pixels (4,4)-(67,67) in
-        // the original — NOT (64,64)-(127,127). A sub-tile shift means the
-        // extractor reads from the wrong pixel region. This is a known
-        // limitation: tiled LSB stego tolerates tile-aligned and half-tile
-        // offsets (stride-based scan) but NOT arbitrary sub-tile offsets.
-        // The test documents this: payload is NOT recoverable from a 4px
-        // misaligned crop.
         assert!(
             recovered.is_none(),
             "LSB tiled stego does NOT survive sub-tile (4px) misaligned crop — extractor grid search is stride-based"
@@ -1459,15 +1295,10 @@ mod tests {
             .apply_dct_stego_bytes_tiled(&jpeg_bytes, &ctx, 64)
             .unwrap()
             .into_inner();
-        // Re-encode as JPEG (image crate encoder). This rebuilds DCT
-        // coefficients from pixels, destroying the F5 stego. The test
-        // verifies the extraction path handles this without panicking.
         let img = image::load_from_memory(&protected).unwrap();
         let reencoded = image_to_jpeg_bytes(&img, 85);
 
         let recovered = protector.extract_f5_tiled_candidates(&reencoded, 42, 64, 64, &[]);
-        // After re-encode, DCT coefficients are recomputed and F5 stego
-        // is lost. This test documents that limitation.
         let _ = recovered;
     }
 
@@ -1498,8 +1329,6 @@ mod tests {
             .apply_dct_stego_bytes_tiled(&jpeg_bytes, &ctx, 64)
             .unwrap()
             .into_inner();
-        // Crop to a single tile by re-encoding a sub-image as JPEG.
-        // First decode the protected JPEG, crop in pixel space, re-encode.
         let img = image::load_from_memory(&protected).unwrap();
         let rgb = img.to_rgb8();
         let cropped_rgb = image::imageops::crop_imm(&rgb, 0, 0, 64, 64).to_image();
@@ -1511,10 +1340,6 @@ mod tests {
         let cropped_jpeg = buf.into_inner();
 
         let recovered = protector.extract_f5_tiled_candidates(&cropped_jpeg, 42, 64, 64, &[]);
-        // After pixel-space crop + re-encode, DCT coefficients are recomputed
-        // and the original F5 stego is lost. This test documents that limitation.
-        // The tiled path is designed for JPEG-level crops without re-encode.
-        // For this test, we just verify the function doesn't panic.
         let _ = recovered;
     }
 
@@ -1795,8 +1620,6 @@ mod tests {
         );
     }
 
-    // ── V2 carrier scheme tests ────────────────────────────────────────
-
     #[test]
     fn carrier_v2_exact_capacity_embeds_and_extracts() {
         let protector = SteganographyProtector::new();
@@ -1850,8 +1673,6 @@ mod tests {
             }
         }
     }
-
-    // ── Legacy compatibility tests ─────────────────────────────────────
 
     #[test]
     fn new_v2_payload_extracts_before_legacy_probe() {
@@ -1918,14 +1739,6 @@ mod tests {
         assert!(payload.is_some());
         assert_eq!(payload.unwrap().seed(), 42);
     }
-
-    // ── Raw LSB carrier tests ────────────────────────────────────────
-    // These exercise the carrier module directly with arbitrary bytes,
-    // independently of StegoEggo payload-v3 framing.
-
-    // ── Raw JPEG carrier tests ───────────────────────────────────────
-
-    // ── Application-adapter regression tests ─────────────────────────
 
     #[test]
     fn stegoeggo_png_v3_roundtrip_after_carrier_extraction() {

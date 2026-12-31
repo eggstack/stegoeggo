@@ -1,5 +1,3 @@
-//! Compatibility-only V1/V2 payload decoding and ECC adapters.
-
 use super::*;
 
 impl SteganographyProtector {
@@ -78,12 +76,7 @@ impl SteganographyProtector {
         })
     }
 
-    /// Decode a legacy ECC payload only when no MAC key was supplied.
-    ///
-    /// The v1/v2 ECC envelope carries an unkeyed CRC32 over the replicated
-    /// bytes, so it can never satisfy a keyed verification request. Returns
-    /// `None` when `mac_key` is non-empty so the caller falls through to the
-    /// keyed integrity check instead of accepting an unauthenticated payload.
+    // Legacy ECC carries only unkeyed CRC32, so it cannot satisfy a keyed request.
     pub(crate) fn try_ecc_decode_unkeyed(payload: &[u8], mac_key: &[u8]) -> Option<Vec<u8>> {
         if !mac_key.is_empty() {
             return None;
@@ -92,7 +85,6 @@ impl SteganographyProtector {
     }
 
     pub(crate) fn try_ecc_decode(payload: &[u8]) -> Option<Vec<u8>> {
-        // Try v2 data length first (32 bytes), then v1 (24 bytes)
         for &data_len in &[V2_HEADER_SIZE, 24usize] {
             let ecc_len = data_len * ecc::REPLICATION_FACTOR;
             if payload.len() >= ecc_len + 4 {

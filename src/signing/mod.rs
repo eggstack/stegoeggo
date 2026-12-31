@@ -1,7 +1,4 @@
-//! Ed25519 signing support for provenance claims.
-//!
-//! This module provides Ed25519 signing and verification behind the `signatures` feature flag.
-//! When the feature is disabled, this module is empty and signing functionality are unavailable.
+//! Ed25519 signing support for provenance claims (feature `signatures`).
 
 #[cfg(feature = "signatures")]
 mod ed25519_impl;
@@ -16,14 +13,7 @@ pub use ed25519_impl::*;
 #[cfg(feature = "signatures")]
 pub use config::{SignaturePlacement, SigningConfig};
 
-/// Byte overhead for embedding an Ed25519 signature in a v3 payload.
-///
-/// This includes:
-/// - 64-byte authentication tag (the signature itself)
-/// - 36-byte `Ed25519PublicKey` extension (2 type + 2 len + 32 key)
-/// - 68-byte `Ed25519DetachedSig` extension (2 type + 2 len + 64 sig)
-///
-/// Total: 168 bytes of overhead beyond the core header and key ID.
+/// Byte overhead for an embedded Ed25519 signature (tag + public-key + signature extensions).
 #[cfg(feature = "signatures")]
 pub const ED25519_OVERHEAD_BYTES: usize = 64 + 36 + 68;
 
@@ -37,19 +27,7 @@ pub enum SignatureCapacity {
     NeedsDetached,
 }
 
-/// Check whether an Ed25519 signature can fit within the available payload capacity.
-///
-/// # Arguments
-///
-/// * `available_bytes` — Total byte budget for the payload (header + key ID + extensions + tag).
-/// * `key_id_len` — Length of the key identifier in bytes (0–32).
-/// * `placement` — The caller's placement preference.
-///
-/// # Returns
-///
-/// - `FitsEmbedded` if the capacity is sufficient for embedded placement.
-/// - `NeedsDetached` if the capacity is insufficient.
-/// - The original placement if it was `Detached` (always returns `Detached`).
+/// Check whether an Ed25519 signature fits the payload capacity for the requested placement.
 #[cfg(feature = "signatures")]
 #[must_use]
 pub fn check_signature_capacity(

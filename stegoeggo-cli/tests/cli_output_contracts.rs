@@ -173,10 +173,6 @@ fn written_output_follows_the_process_umask() {
         String::from_utf8_lossy(&result.stderr)
     );
 
-    // A plain create in the same directory is the reference for the umask.
-    // Under a restrictive umask (0077) the correct answer really is 0600, so
-    // only the comparison is asserted; an absolute 0600 check would fail on
-    // any machine whose umask makes owner-only correct.
     fs::File::create(&reference).unwrap();
     let expected = fs::metadata(&reference).unwrap().permissions().mode() & 0o777;
     let actual = fs::metadata(&written).unwrap().permissions().mode() & 0o777;

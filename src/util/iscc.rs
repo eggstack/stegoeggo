@@ -2,25 +2,14 @@ use crate::error::{Error, Result};
 use crate::types::LegalMetadata;
 use image::DynamicImage;
 
-/// ISCC-**like** (International Standard Content Code) identifier.
-///
-/// Computed from an image's perceptual and data characteristics using
-/// a custom DCT-based perceptual hash. **Not guaranteed to be interoperable**
-/// with the standard [ISCC specification](https://iscc-project.github.io/) —
-/// use these identifiers for in-application deduplication and provenance
-/// tracking, not for cross-ISCC-tool interoperability.
+/// ISCC-like content identifier; not guaranteed interoperable with the standard ISCC specification.
 #[deprecated(
     since = "0.4.0",
     note = "Renamed to `ContentIdentifiers` for clarity. This is not a standard ISCC identifier."
 )]
 pub type Iscc = ContentIdentifiers;
 
-/// Content identifiers computed from an image's perceptual and data characteristics.
-///
-/// Uses a custom DCT-based perceptual hash. **Not guaranteed to be interoperable**
-/// with the standard [ISCC specification](https://iscc-project.github.io/) —
-/// use these identifiers for in-application deduplication and provenance
-/// tracking, not for cross-ISCC-tool interoperability.
+/// Content identifiers computed from an image; not interoperable with standard ISCC tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct ContentIdentifiers {
@@ -33,22 +22,11 @@ pub struct ContentIdentifiers {
 
 impl ContentIdentifiers {
     /// Computes content identifiers from an image.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Iscc`] if the underlying computation fails.
     pub fn from_image(img: &DynamicImage) -> Result<Self> {
         Self::from_image_with_metadata(img, None)
     }
 
     /// Computes content identifiers from an image with optional legal metadata.
-    ///
-    /// When `legal_metadata` is `Some`, a meta code is generated for
-    /// full ISO 24138:2024 compliance.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Iscc`] if the underlying computation fails.
     pub fn from_image_with_metadata(
         img: &DynamicImage,
         legal_metadata: Option<&LegalMetadata>,
@@ -196,8 +174,6 @@ pub fn compute_iscc(img: &DynamicImage) -> Result<ContentIdentifiers> {
 }
 
 /// Compute content identifiers from a `DynamicImage` with legal metadata.
-///
-/// Generates a meta code from the provided legal metadata for full ISO 24138:2024 compliance.
 #[deprecated(
     since = "0.4.0",
     note = "Renamed to `compute_content_identifiers_with_metadata()` for clarity."
@@ -209,9 +185,7 @@ pub fn compute_iscc_with_metadata(
     compute_content_identifiers_with_metadata(img, legal_metadata)
 }
 
-/// Compute content identifiers from raw image bytes.
-///
-/// Returns `None` if the bytes cannot be decoded as an image.
+/// Compute content identifiers from raw image bytes, or `None` if undecodable.
 #[deprecated(
     since = "0.4.0",
     note = "Renamed to `compute_content_identifiers_from_bytes()` for clarity."
@@ -221,8 +195,6 @@ pub fn compute_iscc_from_bytes(bytes: &[u8]) -> Option<Result<ContentIdentifiers
 }
 
 /// Compute content identifiers from raw image bytes with legal metadata.
-///
-/// Returns `None` if the bytes cannot be decoded as an image.
 #[deprecated(
     since = "0.4.0",
     note = "Renamed to `compute_content_identifiers_from_bytes_with_metadata()` for clarity."
@@ -240,8 +212,6 @@ pub fn compute_content_identifiers(img: &DynamicImage) -> Result<ContentIdentifi
 }
 
 /// Compute content identifiers from a `DynamicImage` with legal metadata.
-///
-/// Generates a meta code from the provided legal metadata for full ISO 24138:2024 compliance.
 pub fn compute_content_identifiers_with_metadata(
     img: &DynamicImage,
     legal_metadata: &LegalMetadata,
@@ -249,17 +219,13 @@ pub fn compute_content_identifiers_with_metadata(
     ContentIdentifiers::from_image_with_metadata(img, Some(legal_metadata))
 }
 
-/// Compute content identifiers from raw image bytes.
-///
-/// Returns `None` if the bytes cannot be decoded as an image.
+/// Compute content identifiers from raw image bytes, or `None` if undecodable.
 pub fn compute_content_identifiers_from_bytes(bytes: &[u8]) -> Option<Result<ContentIdentifiers>> {
     let img = image::load_from_memory(bytes).ok()?;
     Some(ContentIdentifiers::from_image(&img))
 }
 
 /// Compute content identifiers from raw image bytes with legal metadata.
-///
-/// Returns `None` if the bytes cannot be decoded as an image.
 pub fn compute_content_identifiers_from_bytes_with_metadata(
     bytes: &[u8],
     legal_metadata: &LegalMetadata,

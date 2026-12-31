@@ -893,63 +893,110 @@ impl ToolState {
     }
 }
 
-pub fn run_harness(
+struct ToolStates {
+    exiftool: ToolState,
+    xmllint: ToolState,
+    imagemagick: ToolState,
+    libvips: ToolState,
+}
+
+impl ToolStates {
+    fn discover() -> Self {
+        let mut exiftool = ToolState::new("exiftool");
+        let mut xmllint = ToolState::new("xmllint");
+        let mut imagemagick = ToolState::new("imagemagick");
+        let mut libvips = ToolState::new("libvips");
+
+        if let Some(path) = find_exiftool() {
+            exiftool.discovered = true;
+            exiftool.path = Some(path.clone());
+            exiftool.version = exiftool_version(&path);
+        }
+
+        xmllint.discovered = Command::new("xmllint").arg("--version").output().is_ok();
+        if xmllint.discovered {
+            xmllint.version = xmllint_version();
+            xmllint.path = Some(PathBuf::from("xmllint"));
+        }
+
+        if let Some(path) = find_imagemagick() {
+            imagemagick.discovered = true;
+            imagemagick.path = Some(path);
+            imagemagick.version = imagemagick_version();
+        }
+
+        if let Some(path) = find_vipsheader() {
+            libvips.discovered = true;
+            libvips.path = Some(path);
+            libvips.version = libvips_version();
+        }
+
+        Self {
+            exiftool,
+            xmllint,
+            imagemagick,
+            libvips,
+        }
+    }
+
+    fn reports(&self) -> Vec<ToolReport> {
+        vec![
+            self.exiftool.to_report(),
+            self.xmllint.to_report(),
+            self.imagemagick.to_report(),
+            self.libvips.to_report(),
+        ]
+    }
+}
+
+type FixturePathIndex<'a> = HashMap<String, &'a conformance::FixtureEntry>;
+
+#[allow(clippy::too_many_arguments)]
+fn early_result(
+    reports: Vec<ConformanceReport>,
+    digest_results: Option<Vec<DigestCheckResult>>,
+    coverage: Option<CoverageCheckResult>,
+    tools: &ToolStates,
+    manifest_report: Option<ManifestReport>,
+    incomplete_reasons: Vec<String>,
+    strict: bool,
+    exit_code: Option<i32>,
+) -> HarnessResult {
+    HarnessResult {
+        reports,
+        digest_results,
+        coverage,
+        coverage_minimums: None,
+        tools: tools.reports(),
+        manifest_report,
+        incomplete_reasons,
+        strict,
+        exit_code,
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn prepare_fixtures(
     fixtures_dir: &Path,
     strict: bool,
-    _json_path: Option<&Path>,
-    format_filter: &Option<String>,
     manifest_path: Option<&Path>,
-) -> HarnessResult {
-    let mut exiftool_state = ToolState::new("exiftool");
-    let mut xmllint_state = ToolState::new("xmllint");
-    let mut imagemagick_state = ToolState::new("imagemagick");
-    let mut vips_state = ToolState::new("libvips");
-
-    if let Some(path) = find_exiftool() {
-        exiftool_state.discovered = true;
-        exiftool_state.path = Some(path.clone());
-        exiftool_state.version = exiftool_version(&path);
-    }
-
-    xmllint_state.discovered = Command::new("xmllint").arg("--version").output().is_ok();
-    if xmllint_state.discovered {
-        xmllint_state.version = xmllint_version();
-        xmllint_state.path = Some(PathBuf::from("xmllint"));
-    }
-
-    if let Some(path) = find_imagemagick() {
-        imagemagick_state.discovered = true;
-        imagemagick_state.path = Some(path);
-        imagemagick_state.version = imagemagick_version();
-    }
-
-    if let Some(path) = find_vipsheader() {
-        vips_state.discovered = true;
-        vips_state.path = Some(path);
-        vips_state.version = libvips_version();
-    }
-
-    let mut incomplete_reasons = Vec::new();
-
-    if !exiftool_state.discovered {
+    format_filter: &Option<String>,
+    tools: &ToolStates,
+    incomplete_reasons: &mut Vec<String>,
+) -> Result<Vec<PathBuf>, HarnessResult> {
+    if !tools.exiftool.discovered {
         if strict {
             eprintln!("Error: exiftool required in strict mode but not found");
-            return HarnessResult {
-                reports: Vec::new(),
-                digest_results: None,
-                coverage: None,
-                coverage_minimums: None,
-                tools: vec![
-                    exiftool_state.to_report(),
-                    xmllint_state.to_report(),
-                    imagemagick_state.to_report(),
-                    vips_state.to_report(),
-                ],
-                manifest_report: None,
-                incomplete_reasons: Vec::new(),
+            return Err(early_result(
+                Vec::new(),
+                None,
+                None,
+                tools,
+                None,
+                Vec::new(),
                 strict,
-                exit_code: Some(EXIT_CONFIG),
-            };
+                Some(EXIT_CONFIG),
+            ));
         }
         incomplete_reasons.push("exiftool not found".to_string());
         eprintln!("Warning: exiftool not found, skipping external validation");
@@ -957,22 +1004,16 @@ pub fn run_harness(
 
     if strict && manifest_path.is_none() {
         eprintln!("Error: --manifest required in strict mode");
-        return HarnessResult {
-            reports: Vec::new(),
-            digest_results: None,
-            coverage: None,
-            coverage_minimums: None,
-            tools: vec![
-                exiftool_state.to_report(),
-                xmllint_state.to_report(),
-                imagemagick_state.to_report(),
-                vips_state.to_report(),
-            ],
-            manifest_report: None,
-            incomplete_reasons: Vec::new(),
+        return Err(early_result(
+            Vec::new(),
+            None,
+            None,
+            tools,
+            None,
+            Vec::new(),
             strict,
-            exit_code: Some(EXIT_CONFIG),
-        };
+            Some(EXIT_CONFIG),
+        ));
     }
 
     if !fixtures_dir.exists() {
@@ -981,22 +1022,16 @@ pub fn run_harness(
                 "Error: fixtures directory not found at {}",
                 fixtures_dir.display()
             );
-            return HarnessResult {
-                reports: Vec::new(),
-                digest_results: None,
-                coverage: None,
-                coverage_minimums: None,
-                tools: vec![
-                    exiftool_state.to_report(),
-                    xmllint_state.to_report(),
-                    imagemagick_state.to_report(),
-                    vips_state.to_report(),
-                ],
-                manifest_report: None,
-                incomplete_reasons: Vec::new(),
+            return Err(early_result(
+                Vec::new(),
+                None,
+                None,
+                tools,
+                None,
+                Vec::new(),
                 strict,
-                exit_code: Some(EXIT_CONFIG),
-            };
+                Some(EXIT_CONFIG),
+            ));
         }
         incomplete_reasons.push(format!(
             "fixtures directory not found at {}",
@@ -1006,229 +1041,598 @@ pub fn run_harness(
             "Warning: fixtures directory not found at {}",
             fixtures_dir.display()
         );
-        return HarnessResult {
-            reports: Vec::new(),
-            digest_results: None,
-            coverage: None,
-            coverage_minimums: None,
-            tools: vec![
-                exiftool_state.to_report(),
-                xmllint_state.to_report(),
-                imagemagick_state.to_report(),
-                vips_state.to_report(),
-            ],
-            manifest_report: None,
-            incomplete_reasons,
+        return Err(early_result(
+            Vec::new(),
+            None,
+            None,
+            tools,
+            None,
+            std::mem::take(incomplete_reasons),
             strict,
-            exit_code: None,
-        };
+            None,
+        ));
     }
 
-    let mut reports = Vec::new();
-
     let fixture_files = conformance::collect_fixture_files(fixtures_dir, format_filter);
-
     if fixture_files.is_empty() {
         if strict {
             eprintln!(
                 "Error: no fixture images found in {}",
                 fixtures_dir.display()
             );
-            return HarnessResult {
-                reports,
-                digest_results: None,
-                coverage: None,
-                coverage_minimums: None,
-                tools: vec![
-                    exiftool_state.to_report(),
-                    xmllint_state.to_report(),
-                    imagemagick_state.to_report(),
-                    vips_state.to_report(),
-                ],
-                manifest_report: None,
-                incomplete_reasons: Vec::new(),
+            return Err(early_result(
+                Vec::new(),
+                None,
+                None,
+                tools,
+                None,
+                Vec::new(),
                 strict,
-                exit_code: Some(EXIT_CONFIG),
-            };
+                Some(EXIT_CONFIG),
+            ));
         }
         incomplete_reasons.push(format!(
             "no fixture images found in {}",
             fixtures_dir.display()
         ));
         eprintln!("No fixture images found in {}", fixtures_dir.display());
-        return HarnessResult {
-            reports,
-            digest_results: None,
-            coverage: None,
-            coverage_minimums: None,
-            tools: vec![
-                exiftool_state.to_report(),
-                xmllint_state.to_report(),
-                imagemagick_state.to_report(),
-                vips_state.to_report(),
-            ],
-            manifest_report: None,
-            incomplete_reasons,
+        return Err(early_result(
+            Vec::new(),
+            None,
+            None,
+            tools,
+            None,
+            std::mem::take(incomplete_reasons),
             strict,
-            exit_code: None,
-        };
+            None,
+        ));
     }
 
-    let mut manifest_report = None;
-    let manifest = if let Some(mpath) = manifest_path {
-        let sha256 = conformance::FixtureManifest::compute_sha256(mpath).unwrap_or_default();
-        match conformance::load_manifest(mpath) {
-            Ok(m) => {
-                if strict && m.entries.is_empty() {
-                    eprintln!("Error: manifest contains no entries");
-                    return HarnessResult {
-                        reports: Vec::new(),
-                        digest_results: None,
-                        coverage: None,
-                        coverage_minimums: None,
-                        tools: vec![
-                            exiftool_state.to_report(),
-                            xmllint_state.to_report(),
-                            imagemagick_state.to_report(),
-                            vips_state.to_report(),
-                        ],
-                        manifest_report: None,
-                        incomplete_reasons,
+    Ok(fixture_files)
+}
+
+#[allow(clippy::result_large_err)]
+fn load_manifest_for_run(
+    manifest_path: Option<&Path>,
+    strict: bool,
+    tools: &ToolStates,
+    incomplete_reasons: &mut Vec<String>,
+) -> Result<(Option<conformance::FixtureManifest>, Option<ManifestReport>), HarnessResult> {
+    let Some(mpath) = manifest_path else {
+        return Ok((None, None));
+    };
+    let sha256 = conformance::FixtureManifest::compute_sha256(mpath).unwrap_or_default();
+    match conformance::load_manifest(mpath) {
+        Ok(m) => {
+            if strict && m.entries.is_empty() {
+                eprintln!("Error: manifest contains no entries");
+                return Err(early_result(
+                    Vec::new(),
+                    None,
+                    None,
+                    tools,
+                    None,
+                    std::mem::take(incomplete_reasons),
+                    strict,
+                    Some(EXIT_CONFIG),
+                ));
+            }
+            let validation = conformance::validate_manifest(&m);
+            let is_valid = validation.is_ok();
+            if !is_valid {
+                if let Err(errors) = &validation {
+                    for e in errors {
+                        eprintln!("Manifest validation error: {}", e);
+                    }
+                }
+                if strict {
+                    return Err(early_result(
+                        Vec::new(),
+                        None,
+                        None,
+                        tools,
+                        None,
+                        std::mem::take(incomplete_reasons),
                         strict,
-                        exit_code: Some(EXIT_CONFIG),
-                    };
-                }
-                let validation = conformance::validate_manifest(&m);
-                let is_valid = validation.is_ok();
-                if !is_valid {
-                    if let Err(errors) = &validation {
-                        for e in errors {
-                            eprintln!("Manifest validation error: {}", e);
-                        }
-                    }
-                    if strict {
-                        return HarnessResult {
-                            reports: Vec::new(),
-                            digest_results: None,
-                            coverage: None,
-                            coverage_minimums: None,
-                            tools: vec![
-                                exiftool_state.to_report(),
-                                xmllint_state.to_report(),
-                                imagemagick_state.to_report(),
-                                vips_state.to_report(),
-                            ],
-                            manifest_report: None,
-                            incomplete_reasons,
-                            strict,
-                            exit_code: Some(EXIT_DIGEST),
-                        };
-                    }
-                }
-                let entry_count = m.entries.len();
-                let duplicate_count = {
-                    let mut ids = std::collections::HashSet::new();
-                    m.entries.iter().filter(|e| !ids.insert(&e.id)).count()
-                };
-                manifest_report = Some(ManifestReport {
-                    requested_path: mpath.display().to_string(),
-                    canonical_path: mpath.canonicalize().ok().map(|p| p.display().to_string()),
-                    sha256,
-                    entry_count,
-                    validation: validation.clone(),
-                    duplicate_count,
-                    unlisted_count: 0,
-                    unexercised_count: 0,
-                });
-                if is_valid {
-                    eprintln!("Loaded and validated manifest with {} entries", entry_count);
-                    Some(m)
-                } else {
-                    None
+                        Some(EXIT_DIGEST),
+                    ));
                 }
             }
-            Err(e) => {
-                if strict {
-                    eprintln!("Error: {}", e);
-                    return HarnessResult {
-                        reports: Vec::new(),
-                        digest_results: None,
-                        coverage: None,
-                        coverage_minimums: None,
-                        tools: vec![
-                            exiftool_state.to_report(),
-                            xmllint_state.to_report(),
-                            imagemagick_state.to_report(),
-                            vips_state.to_report(),
-                        ],
-                        manifest_report: None,
-                        incomplete_reasons,
-                        strict,
-                        exit_code: Some(EXIT_DIGEST),
-                    };
-                }
-                incomplete_reasons.push(format!("manifest load error: {}", e));
-                eprintln!("Warning: {}", e);
-                None
+            let entry_count = m.entries.len();
+            let duplicate_count = {
+                let mut ids = std::collections::HashSet::new();
+                m.entries.iter().filter(|e| !ids.insert(&e.id)).count()
+            };
+            let manifest_report = Some(ManifestReport {
+                requested_path: mpath.display().to_string(),
+                canonical_path: mpath.canonicalize().ok().map(|p| p.display().to_string()),
+                sha256,
+                entry_count,
+                validation: validation.clone(),
+                duplicate_count,
+                unlisted_count: 0,
+                unexercised_count: 0,
+            });
+            if is_valid {
+                eprintln!("Loaded and validated manifest with {} entries", entry_count);
+                Ok((Some(m), manifest_report))
+            } else {
+                Ok((None, manifest_report))
             }
         }
-    } else {
-        None
-    };
-
-    let path_index = manifest.as_ref().map(|m| m.path_index());
-
-    for file in &fixture_files {
-        let file_name = file
-            .strip_prefix(fixtures_dir)
-            .unwrap_or(file)
-            .to_string_lossy()
-            .to_string();
-
-        let bytes = match std::fs::read(file) {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("Warning: cannot read {}: {}", file.display(), e);
-                continue;
+        Err(e) => {
+            if strict {
+                eprintln!("Error: {}", e);
+                return Err(early_result(
+                    Vec::new(),
+                    None,
+                    None,
+                    tools,
+                    None,
+                    std::mem::take(incomplete_reasons),
+                    strict,
+                    Some(EXIT_DIGEST),
+                ));
             }
-        };
+            incomplete_reasons.push(format!("manifest load error: {}", e));
+            eprintln!("Warning: {}", e);
+            Ok((None, None))
+        }
+    }
+}
 
-        let format = match conformance::detect_format(&bytes) {
-            Some(f) => f,
-            None => {
-                eprintln!("Warning: cannot detect format for {}", file.display());
-                continue;
-            }
-        };
+fn apply_manifest_metadata(
+    report: &mut ConformanceReport,
+    file_name: &str,
+    path_index: Option<&FixturePathIndex<'_>>,
+    strict: bool,
+) {
+    if let Some(index) = path_index {
+        if let Some(entry) = index.get(file_name) {
+            report.fixture_id = Some(entry.id.clone());
+            report.category = Some(entry.category.clone());
+            report.source = Some(entry.source.clone());
+        } else if strict {
+            report.add_check(
+                "manifest_entry",
+                CheckSeverity::Fail,
+                "File has no manifest entry",
+            );
+        }
+    }
+}
 
-        let mut report = ConformanceReport::new(&file_name, &format);
-
-        if let Some(ref index) = path_index {
-            if let Some(entry) = index.get(&file_name) {
-                report.fixture_id = Some(entry.id.clone());
-                report.category = Some(entry.category.clone());
-                report.source = Some(entry.source.clone());
-            } else if strict {
+fn apply_decode_expectation(
+    report: &mut ConformanceReport,
+    is_valid: bool,
+    expected_decode: DecodeExpectation,
+) {
+    match expected_decode {
+        DecodeExpectation::Pass => {
+            report.add_check(
+                "decode",
+                if is_valid {
+                    CheckSeverity::Pass
+                } else {
+                    CheckSeverity::Fail
+                },
+                if is_valid {
+                    "Image decodes successfully"
+                } else {
+                    "Image failed to decode"
+                },
+            );
+        }
+        DecodeExpectation::Fail => {
+            if is_valid {
                 report.add_check(
-                    "manifest_entry",
+                    "decode",
                     CheckSeverity::Fail,
-                    "File has no manifest entry",
+                    "Malformed fixture decoded successfully (unexpected)",
+                );
+            } else {
+                report.add_check(
+                    "decode",
+                    CheckSeverity::Pass,
+                    "Expected decode failure for malformed fixture",
+                );
+            }
+        }
+        DecodeExpectation::Either => {
+            report.add_check(
+                "decode",
+                CheckSeverity::Pass,
+                if is_valid {
+                    "Image decodes (either outcome acceptable)"
+                } else {
+                    "Image fails to decode (either outcome acceptable)"
+                },
+            );
+        }
+    }
+}
+
+fn apply_xmp_expectation(
+    report: &mut ConformanceReport,
+    file: &Path,
+    expected_xmp: XmpExpectation,
+    xmllint: &mut ToolState,
+) {
+    if let Some(xmp) = extract_xmp_from_image(file) {
+        report.xmp_valid = xmllint_validate(&xmp);
+        let valid = report.xmp_valid.unwrap_or(false);
+        if report.xmp_valid.is_some() {
+            xmllint.record_invocation(true);
+        }
+        match expected_xmp {
+            XmpExpectation::Valid => {
+                report.add_check(
+                    "xmp_well-formed",
+                    if valid {
+                        CheckSeverity::Pass
+                    } else {
+                        CheckSeverity::Fail
+                    },
+                    if valid {
+                        "XMP is well-formed XML"
+                    } else {
+                        "XMP is not well-formed XML"
+                    },
+                );
+            }
+            XmpExpectation::Invalid => {
+                if valid {
+                    report.add_check(
+                        "xmp_well-formed",
+                        CheckSeverity::Fail,
+                        "Expected invalid XMP but found valid XML",
+                    );
+                } else {
+                    report.add_check(
+                        "xmp_well-formed",
+                        CheckSeverity::Pass,
+                        "Expected invalid XMP and found invalid XML",
+                    );
+                }
+            }
+            XmpExpectation::Absent => {
+                report.add_check(
+                    "xmp_well-formed",
+                    CheckSeverity::Fail,
+                    "Expected no XMP but found XMP content",
+                );
+            }
+            XmpExpectation::Either => {
+                report.add_check(
+                    "xmp_well-formed",
+                    CheckSeverity::Pass,
+                    if valid {
+                        "XMP present and valid (either acceptable)"
+                    } else {
+                        "XMP present but invalid (either acceptable)"
+                    },
                 );
             }
         }
 
-        let is_valid = image::load_from_memory(&bytes).is_ok();
-        report.decode_valid = is_valid;
+        for (name, severity, message) in validate_xmp_structure(&xmp) {
+            report.add_check(&name, severity, &message);
+        }
+    } else if expected_xmp == XmpExpectation::Absent {
+        report.add_check(
+            "xmp_well-formed",
+            CheckSeverity::Pass,
+            "Expected no XMP and none found",
+        );
+    } else if expected_xmp == XmpExpectation::Valid || expected_xmp == XmpExpectation::Invalid {
+        report.add_check(
+            "xmp_well-formed",
+            CheckSeverity::Fail,
+            "Expected XMP but none found",
+        );
+    }
+}
 
-        let manifest_entry = path_index.as_ref().and_then(|idx| idx.get(&file_name));
+fn apply_internal_expectation(
+    report: &mut ConformanceReport,
+    file: &Path,
+    expected_internal: ExtractionExpectation,
+) {
+    if let Some(internal) = internal_extract(file) {
+        report.internal = internal;
+        match expected_internal {
+            ExtractionExpectation::Success => {
+                report.add_check(
+                    "internal_extraction",
+                    CheckSeverity::Pass,
+                    "Internal extraction succeeded",
+                );
+            }
+            ExtractionExpectation::NoNotice => {
+                if report.internal.has_notice_content() {
+                    report.add_check(
+                        "internal_extraction",
+                        CheckSeverity::Fail,
+                        "Internal extraction returned notice content but NoNotice expected",
+                    );
+                } else {
+                    report.add_check(
+                        "internal_extraction",
+                        CheckSeverity::Pass,
+                        "Internal extraction returned no notice (expected)",
+                    );
+                }
+            }
+            ExtractionExpectation::Reject => {
+                report.add_check(
+                    "internal_extraction",
+                    CheckSeverity::Fail,
+                    "Expected rejection but extraction succeeded",
+                );
+            }
+        }
+    } else {
+        match expected_internal {
+            ExtractionExpectation::Success => {
+                report.add_check(
+                    "internal_extraction",
+                    CheckSeverity::Fail,
+                    "Internal extraction failed",
+                );
+            }
+            ExtractionExpectation::NoNotice => {
+                report.add_check(
+                    "internal_extraction",
+                    CheckSeverity::Fail,
+                    "Internal extraction failed; parser failure is not equivalent to no notice",
+                );
+            }
+            ExtractionExpectation::Reject => {
+                report.add_check(
+                    "internal_extraction",
+                    CheckSeverity::Pass,
+                    "Expected rejection and extraction failed",
+                );
+            }
+        }
+    }
+}
 
-        let (
-            expected_decode,
-            expected_xmp,
-            expected_internal,
-            expected_external,
-            required_ext_fields,
-        ) = if let Some(entry) = manifest_entry {
+fn apply_external_expectation(
+    report: &mut ConformanceReport,
+    file: &Path,
+    exiftool: &mut ToolState,
+    expected_external: ExtractionExpectation,
+    required_ext_fields: &[String],
+) {
+    if let Some(exiftool_path) = exiftool.path.as_ref() {
+        let external_result = external_extract_json(file, exiftool_path);
+        let external = match &external_result {
+            Ok(ext) => {
+                exiftool.record_invocation(true);
+                report.external.push(ext.clone());
+                match expected_external {
+                    ExtractionExpectation::Success => {
+                        let tool_ran = ext.version.is_some();
+                        if tool_ran {
+                            report.add_check(
+                                "external_extraction",
+                                CheckSeverity::Pass,
+                                "External extraction succeeded",
+                            );
+                        } else {
+                            report.add_check(
+                                "external_extraction",
+                                CheckSeverity::Fail,
+                                "External extraction tool did not run",
+                            );
+                        }
+                    }
+                    ExtractionExpectation::NoNotice => {
+                        if ext.has_notice_content() {
+                            report.add_check(
+                                "external_extraction",
+                                CheckSeverity::Fail,
+                                "External extraction returned notice content but NoNotice expected",
+                            );
+                        } else {
+                            report.add_check(
+                                "external_extraction",
+                                CheckSeverity::Pass,
+                                "External extraction returned no notice (expected)",
+                            );
+                        }
+                    }
+                    ExtractionExpectation::Reject => {
+                        report.add_check(
+                            "external_extraction",
+                            CheckSeverity::Fail,
+                            "Expected rejection but extraction succeeded",
+                        );
+                    }
+                }
+                ext.clone()
+            }
+            Err(err) => {
+                exiftool.record_invocation(false);
+                let fallback = ExternalExtraction {
+                    tool: err.tool.clone(),
+                    version: None,
+                    ..Default::default()
+                };
+                report.external.push(fallback.clone());
+                match expected_external {
+                    ExtractionExpectation::Reject => {
+                        report.add_check(
+                            "external_extraction",
+                            CheckSeverity::Pass,
+                            &format!("Expected rejection: {}", err.stderr_summary),
+                        );
+                    }
+                    ExtractionExpectation::NoNotice => {
+                        report.add_check(
+                            "external_extraction",
+                            CheckSeverity::Fail,
+                            "External extraction failed; command failure is not equivalent to no notice",
+                        );
+                    }
+                    _ => {
+                        report.add_check_with_details(
+                            "external_extraction",
+                            CheckSeverity::Fail,
+                            &format!("External extraction failed: {}", err.stderr_summary),
+                            &format!(
+                                "tool={}, exit={:?}, stderr_empty={}, json_failed={}",
+                                err.tool, err.exit_status, err.output_empty, err.json_parse_failed
+                            ),
+                        );
+                    }
+                }
+                fallback
+            }
+        };
+
+        for field in required_ext_fields {
+            let found = match field.as_str() {
+                "canonical_data_mining" => external.canonical_data_mining.is_some(),
+                "copyright" => external.copyright.is_some(),
+                "usage_terms" => external.usage_terms.is_some(),
+                "rights_url" => external.rights_url.is_some(),
+                "credit_line" => external.credit_line.is_some(),
+                "copyright_owner" => external.copyright_owner.is_some(),
+                "ai_constraints" => external.ai_constraints.is_some(),
+                _ => external.extra.contains_key(field),
+            };
+            if !found {
+                report.add_check_with_details(
+                    "required_external_field",
+                    CheckSeverity::Fail,
+                    &format!("Required external field '{}' not found", field),
+                    &format!("field={}", field),
+                );
+            }
+        }
+
+        conformance::compare_extractions(&report.internal.clone(), &external, report);
+    } else {
+        report.add_check(
+            "external_extraction",
+            CheckSeverity::Warn,
+            "Skipped external validation because exiftool was not found",
+        );
+    }
+}
+
+fn apply_imagemagick_check(
+    report: &mut ConformanceReport,
+    file: &Path,
+    strict: bool,
+    imagemagick: &mut ToolState,
+) {
+    if strict && !imagemagick.discovered {
+        report.add_check(
+            "imagemagick",
+            CheckSeverity::Fail,
+            "ImageMagick (identify) required in strict mode but not found",
+        );
+    } else if imagemagick.discovered {
+        match imagemagick_identify(file) {
+            Ok(output) => {
+                imagemagick.record_invocation(true);
+                report.add_check(
+                    "imagemagick",
+                    CheckSeverity::Pass,
+                    &format!("ImageMagick identify: {}", output),
+                );
+            }
+            Err(e) => {
+                imagemagick.record_invocation(false);
+                report.add_check_with_details(
+                    "imagemagick",
+                    CheckSeverity::Fail,
+                    "ImageMagick identify failed",
+                    &e,
+                );
+            }
+        }
+    }
+}
+
+fn apply_libvips_check(
+    report: &mut ConformanceReport,
+    file: &Path,
+    strict: bool,
+    libvips: &mut ToolState,
+) {
+    if strict && !libvips.discovered {
+        report.add_check(
+            "libvips",
+            CheckSeverity::Fail,
+            "libvips (vipsheader) required in strict mode but not found",
+        );
+    } else if libvips.discovered {
+        match vipsheader_validate(file) {
+            Ok(output) => {
+                libvips.record_invocation(true);
+                report.add_check(
+                    "libvips",
+                    CheckSeverity::Pass,
+                    &format!("vipsheader: {}", output),
+                );
+            }
+            Err(e) => {
+                libvips.record_invocation(false);
+                report.add_check_with_details(
+                    "libvips",
+                    CheckSeverity::Fail,
+                    "vipsheader failed",
+                    &e,
+                );
+            }
+        }
+    }
+}
+
+fn process_fixture(
+    file: &Path,
+    fixtures_dir: &Path,
+    strict: bool,
+    path_index: Option<&FixturePathIndex<'_>>,
+    tools: &mut ToolStates,
+) -> Option<ConformanceReport> {
+    let file_name = file
+        .strip_prefix(fixtures_dir)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .to_string();
+
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("Warning: cannot read {}: {}", file.display(), e);
+            return None;
+        }
+    };
+
+    let format = match conformance::detect_format(&bytes) {
+        Some(f) => f,
+        None => {
+            eprintln!("Warning: cannot detect format for {}", file.display());
+            return None;
+        }
+    };
+
+    let mut report = ConformanceReport::new(&file_name, &format);
+
+    apply_manifest_metadata(&mut report, &file_name, path_index, strict);
+
+    let is_valid = image::load_from_memory(&bytes).is_ok();
+    report.decode_valid = is_valid;
+
+    let manifest_entry = path_index.and_then(|idx| idx.get(&file_name));
+
+    let (expected_decode, expected_xmp, expected_internal, expected_external, required_ext_fields) =
+        if let Some(entry) = manifest_entry {
             (
                 entry.expected_decode,
                 entry.expected_xmp,
@@ -1246,503 +1650,161 @@ pub fn run_harness(
             )
         };
 
-        match expected_decode {
-            DecodeExpectation::Pass => {
-                report.add_check(
-                    "decode",
-                    if is_valid {
-                        CheckSeverity::Pass
-                    } else {
-                        CheckSeverity::Fail
-                    },
-                    if is_valid {
-                        "Image decodes successfully"
-                    } else {
-                        "Image failed to decode"
-                    },
-                );
-            }
-            DecodeExpectation::Fail => {
-                if is_valid {
-                    report.add_check(
-                        "decode",
-                        CheckSeverity::Fail,
-                        "Malformed fixture decoded successfully (unexpected)",
-                    );
-                } else {
-                    report.add_check(
-                        "decode",
-                        CheckSeverity::Pass,
-                        "Expected decode failure for malformed fixture",
-                    );
-                }
-            }
-            DecodeExpectation::Either => {
-                report.add_check(
-                    "decode",
-                    CheckSeverity::Pass,
-                    if is_valid {
-                        "Image decodes (either outcome acceptable)"
-                    } else {
-                        "Image fails to decode (either outcome acceptable)"
-                    },
-                );
-            }
-        }
+    apply_decode_expectation(&mut report, is_valid, expected_decode);
+    apply_xmp_expectation(&mut report, file, expected_xmp, &mut tools.xmllint);
+    apply_internal_expectation(&mut report, file, expected_internal);
+    apply_external_expectation(
+        &mut report,
+        file,
+        &mut tools.exiftool,
+        expected_external,
+        &required_ext_fields,
+    );
 
-        if let Some(xmp) = extract_xmp_from_image(file) {
-            report.xmp_valid = xmllint_validate(&xmp);
-            let valid = report.xmp_valid.unwrap_or(false);
-            if report.xmp_valid.is_some() {
-                xmllint_state.record_invocation(true);
-            }
-            match expected_xmp {
-                XmpExpectation::Valid => {
-                    report.add_check(
-                        "xmp_well-formed",
-                        if valid {
-                            CheckSeverity::Pass
-                        } else {
-                            CheckSeverity::Fail
-                        },
-                        if valid {
-                            "XMP is well-formed XML"
-                        } else {
-                            "XMP is not well-formed XML"
-                        },
-                    );
-                }
-                XmpExpectation::Invalid => {
-                    if valid {
-                        report.add_check(
-                            "xmp_well-formed",
-                            CheckSeverity::Fail,
-                            "Expected invalid XMP but found valid XML",
-                        );
-                    } else {
-                        report.add_check(
-                            "xmp_well-formed",
-                            CheckSeverity::Pass,
-                            "Expected invalid XMP and found invalid XML",
-                        );
-                    }
-                }
-                XmpExpectation::Absent => {
-                    report.add_check(
-                        "xmp_well-formed",
-                        CheckSeverity::Fail,
-                        "Expected no XMP but found XMP content",
-                    );
-                }
-                XmpExpectation::Either => {
-                    report.add_check(
-                        "xmp_well-formed",
-                        CheckSeverity::Pass,
-                        if valid {
-                            "XMP present and valid (either acceptable)"
-                        } else {
-                            "XMP present but invalid (either acceptable)"
-                        },
-                    );
-                }
-            }
-
-            for (name, severity, message) in validate_xmp_structure(&xmp) {
-                report.add_check(&name, severity, &message);
-            }
-        } else if expected_xmp == XmpExpectation::Absent {
-            report.add_check(
-                "xmp_well-formed",
-                CheckSeverity::Pass,
-                "Expected no XMP and none found",
-            );
-        } else if expected_xmp == XmpExpectation::Valid || expected_xmp == XmpExpectation::Invalid {
-            report.add_check(
-                "xmp_well-formed",
-                CheckSeverity::Fail,
-                "Expected XMP but none found",
-            );
-        }
-
-        if let Some(internal) = internal_extract(file) {
-            report.internal = internal;
-            match expected_internal {
-                ExtractionExpectation::Success => {
-                    report.add_check(
-                        "internal_extraction",
-                        CheckSeverity::Pass,
-                        "Internal extraction succeeded",
-                    );
-                }
-                ExtractionExpectation::NoNotice => {
-                    if report.internal.has_notice_content() {
-                        report.add_check(
-                            "internal_extraction",
-                            CheckSeverity::Fail,
-                            "Internal extraction returned notice content but NoNotice expected",
-                        );
-                    } else {
-                        report.add_check(
-                            "internal_extraction",
-                            CheckSeverity::Pass,
-                            "Internal extraction returned no notice (expected)",
-                        );
-                    }
-                }
-                ExtractionExpectation::Reject => {
-                    report.add_check(
-                        "internal_extraction",
-                        CheckSeverity::Fail,
-                        "Expected rejection but extraction succeeded",
-                    );
-                }
-            }
-        } else {
-            match expected_internal {
-                ExtractionExpectation::Success => {
-                    report.add_check(
-                        "internal_extraction",
-                        CheckSeverity::Fail,
-                        "Internal extraction failed",
-                    );
-                }
-                ExtractionExpectation::NoNotice => {
-                    report.add_check(
-                        "internal_extraction",
-                        CheckSeverity::Fail,
-                        "Internal extraction failed; parser failure is not equivalent to no notice",
-                    );
-                }
-                ExtractionExpectation::Reject => {
-                    report.add_check(
-                        "internal_extraction",
-                        CheckSeverity::Pass,
-                        "Expected rejection and extraction failed",
-                    );
-                }
-            }
-        }
-
-        if let Some(exiftool_path) = exiftool_state.path.as_ref() {
-            let external_result = external_extract_json(file, exiftool_path);
-            let external = match &external_result {
-                Ok(ext) => {
-                    exiftool_state.record_invocation(true);
-                    report.external.push(ext.clone());
-                    match expected_external {
-                        ExtractionExpectation::Success => {
-                            let tool_ran = ext.version.is_some();
-                            if tool_ran {
-                                report.add_check(
-                                    "external_extraction",
-                                    CheckSeverity::Pass,
-                                    "External extraction succeeded",
-                                );
-                            } else {
-                                report.add_check(
-                                    "external_extraction",
-                                    CheckSeverity::Fail,
-                                    "External extraction tool did not run",
-                                );
-                            }
-                        }
-                        ExtractionExpectation::NoNotice => {
-                            if ext.has_notice_content() {
-                                report.add_check(
-                                "external_extraction",
-                                CheckSeverity::Fail,
-                                "External extraction returned notice content but NoNotice expected",
-                            );
-                            } else {
-                                report.add_check(
-                                    "external_extraction",
-                                    CheckSeverity::Pass,
-                                    "External extraction returned no notice (expected)",
-                                );
-                            }
-                        }
-                        ExtractionExpectation::Reject => {
-                            report.add_check(
-                                "external_extraction",
-                                CheckSeverity::Fail,
-                                "Expected rejection but extraction succeeded",
-                            );
-                        }
-                    }
-                    ext.clone()
-                }
-                Err(err) => {
-                    exiftool_state.record_invocation(false);
-                    let fallback = ExternalExtraction {
-                        tool: err.tool.clone(),
-                        version: None,
-                        ..Default::default()
-                    };
-                    report.external.push(fallback.clone());
-                    match expected_external {
-                        ExtractionExpectation::Reject => {
-                            report.add_check(
-                                "external_extraction",
-                                CheckSeverity::Pass,
-                                &format!("Expected rejection: {}", err.stderr_summary),
-                            );
-                        }
-                        ExtractionExpectation::NoNotice => {
-                            report.add_check(
-                            "external_extraction",
-                            CheckSeverity::Fail,
-                            "External extraction failed; command failure is not equivalent to no notice",
-                        );
-                        }
-                        _ => {
-                            report.add_check_with_details(
-                                "external_extraction",
-                                CheckSeverity::Fail,
-                                &format!("External extraction failed: {}", err.stderr_summary),
-                                &format!(
-                                    "tool={}, exit={:?}, stderr_empty={}, json_failed={}",
-                                    err.tool,
-                                    err.exit_status,
-                                    err.output_empty,
-                                    err.json_parse_failed
-                                ),
-                            );
-                        }
-                    }
-                    fallback
-                }
-            };
-
-            for field in &required_ext_fields {
-                let found = match field.as_str() {
-                    "canonical_data_mining" => external.canonical_data_mining.is_some(),
-                    "copyright" => external.copyright.is_some(),
-                    "usage_terms" => external.usage_terms.is_some(),
-                    "rights_url" => external.rights_url.is_some(),
-                    "credit_line" => external.credit_line.is_some(),
-                    "copyright_owner" => external.copyright_owner.is_some(),
-                    "ai_constraints" => external.ai_constraints.is_some(),
-                    _ => external.extra.contains_key(field),
-                };
-                if !found {
-                    report.add_check_with_details(
-                        "required_external_field",
-                        CheckSeverity::Fail,
-                        &format!("Required external field '{}' not found", field),
-                        &format!("field={}", field),
-                    );
-                }
-            }
-
-            conformance::compare_extractions(&report.internal.clone(), &external, &mut report);
-        } else {
-            report.add_check(
-                "external_extraction",
-                CheckSeverity::Warn,
-                "Skipped external validation because exiftool was not found",
-            );
-        }
-
-        if is_valid {
-            if strict && !imagemagick_state.discovered {
-                report.add_check(
-                    "imagemagick",
-                    CheckSeverity::Fail,
-                    "ImageMagick (identify) required in strict mode but not found",
-                );
-            } else if imagemagick_state.discovered {
-                match imagemagick_identify(file) {
-                    Ok(output) => {
-                        imagemagick_state.record_invocation(true);
-                        report.add_check(
-                            "imagemagick",
-                            CheckSeverity::Pass,
-                            &format!("ImageMagick identify: {}", output),
-                        );
-                    }
-                    Err(e) => {
-                        imagemagick_state.record_invocation(false);
-                        report.add_check_with_details(
-                            "imagemagick",
-                            CheckSeverity::Fail,
-                            "ImageMagick identify failed",
-                            &e,
-                        );
-                    }
-                }
-            }
-            if strict && !vips_state.discovered {
-                report.add_check(
-                    "libvips",
-                    CheckSeverity::Fail,
-                    "libvips (vipsheader) required in strict mode but not found",
-                );
-            } else if vips_state.discovered {
-                match vipsheader_validate(file) {
-                    Ok(output) => {
-                        vips_state.record_invocation(true);
-                        report.add_check(
-                            "libvips",
-                            CheckSeverity::Pass,
-                            &format!("vipsheader: {}", output),
-                        );
-                    }
-                    Err(e) => {
-                        vips_state.record_invocation(false);
-                        report.add_check_with_details(
-                            "libvips",
-                            CheckSeverity::Fail,
-                            "vipsheader failed",
-                            &e,
-                        );
-                    }
-                }
-            }
-        }
-
-        if let Some(ref index) = path_index {
-            if let Some(entry) = index.get(&file_name) {
-                evaluate_manifest_expectations(entry, &mut report);
-            }
-        }
-
-        report.evaluate();
-        reports.push(report);
+    if is_valid {
+        apply_imagemagick_check(&mut report, file, strict, &mut tools.imagemagick);
+        apply_libvips_check(&mut report, file, strict, &mut tools.libvips);
     }
 
-    if let Some(ref m) = manifest {
+    if let Some(index) = path_index {
+        if let Some(entry) = index.get(&file_name) {
+            evaluate_manifest_expectations(entry, &mut report);
+        }
+    }
+
+    report.evaluate();
+    Some(report)
+}
+
+fn append_unexercised_reports(
+    manifest: &conformance::FixtureManifest,
+    reports: &mut Vec<ConformanceReport>,
+    strict: bool,
+) {
+    let exercised: std::collections::HashSet<_> =
+        reports.iter().map(|r| r.fixture.as_str()).collect();
+    let unexercised: Vec<_> = manifest
+        .entries
+        .iter()
+        .filter(|entry| !exercised.contains(entry.path.as_str()))
+        .cloned()
+        .collect();
+    for entry in &unexercised {
+        if strict {
+            eprintln!(
+                "Error: manifest entry '{}' ({}) was not exercised",
+                entry.id, entry.path
+            );
+            reports.push({
+                let mut r = ConformanceReport::new(&entry.path, &entry.format);
+                r.add_check(
+                    "manifest_coverage",
+                    CheckSeverity::Fail,
+                    &format!("Manifest entry '{}' was not exercised", entry.id),
+                );
+                r.evaluate();
+                r
+            });
+        }
+    }
+}
+
+enum DigestVerification {
+    Continue(Vec<DigestCheckResult>),
+    StrictFailure(Vec<DigestCheckResult>),
+}
+
+fn verify_manifest_digests(
+    manifest: &conformance::FixtureManifest,
+    fixtures_dir: &Path,
+    strict: bool,
+) -> DigestVerification {
+    let dr = conformance::verify_fixtures(manifest, fixtures_dir);
+    let all_match = dr.iter().all(|d| d.matches);
+    if !all_match {
+        let mismatch_count = dr.iter().filter(|d| !d.matches).count();
+        eprintln!("Digest verification: {} mismatches", mismatch_count);
+        if strict {
+            for d in &dr {
+                if !d.matches {
+                    eprintln!(
+                        "  {} expected={} actual={}",
+                        d.fixture_path, d.expected, d.observed
+                    );
+                }
+            }
+            return DigestVerification::StrictFailure(dr);
+        }
+    } else {
+        eprintln!("Digest verification: all {} digests match", dr.len());
+    }
+    DigestVerification::Continue(dr)
+}
+
+enum CoverageVerification {
+    Continue(CoverageCheckResult),
+    StrictFailure(CoverageCheckResult),
+}
+
+fn verify_manifest_coverage(
+    manifest: &conformance::FixtureManifest,
+    strict: bool,
+) -> CoverageVerification {
+    let cov = conformance::check_coverage(manifest, &conformance::CoverageMinimums::default());
+    if !cov.passed {
+        eprintln!("Coverage check failed:");
+        for v in &cov.violations {
+            eprintln!("  - {}", v);
+        }
+        if strict {
+            return CoverageVerification::StrictFailure(cov);
+        }
+    } else {
+        eprintln!("Coverage check: PASS");
+    }
+    CoverageVerification::Continue(cov)
+}
+
+fn report_manifest_authoring(
+    manifest: &conformance::FixtureManifest,
+    reports: &[ConformanceReport],
+    manifest_report: &mut Option<ManifestReport>,
+) {
+    let tool_counts = manifest.count_by_authoring_tool();
+    eprintln!("Authoring tool breakdown:");
+    for (tool, count) in &tool_counts {
+        eprintln!("  {}: {}", tool, count);
+    }
+
+    if let Some(mr) = manifest_report {
         let exercised: std::collections::HashSet<_> =
             reports.iter().map(|r| r.fixture.as_str()).collect();
-        let unexercised: Vec<_> = m
+        mr.unexercised_count = manifest
             .entries
             .iter()
             .filter(|entry| !exercised.contains(entry.path.as_str()))
-            .cloned()
-            .collect();
-        for entry in &unexercised {
-            if strict {
-                eprintln!(
-                    "Error: manifest entry '{}' ({}) was not exercised",
-                    entry.id, entry.path
-                );
-                reports.push({
-                    let mut r = ConformanceReport::new(&entry.path, &entry.format);
-                    r.add_check(
-                        "manifest_coverage",
-                        CheckSeverity::Fail,
-                        &format!("Manifest entry '{}' was not exercised", entry.id),
-                    );
-                    r.evaluate();
-                    r
-                });
-            }
-        }
+            .count();
     }
+}
 
-    let mut digest_results = None;
-    let mut coverage = None;
+fn complete_result(
+    reports: Vec<ConformanceReport>,
+    digest_results: Option<Vec<DigestCheckResult>>,
+    coverage: Option<CoverageCheckResult>,
+    tools: &ToolStates,
+    manifest_report: Option<ManifestReport>,
+    mut incomplete_reasons: Vec<String>,
+    strict: bool,
+) -> HarnessResult {
+    let tool_reports = tools.reports();
 
-    if let Some(ref m) = manifest {
-        let dr = conformance::verify_fixtures(m, fixtures_dir);
-        let all_match = dr.iter().all(|d| d.matches);
-        if !all_match {
-            let mismatch_count = dr.iter().filter(|d| !d.matches).count();
-            eprintln!("Digest verification: {} mismatches", mismatch_count);
-            if strict {
-                for d in &dr {
-                    if !d.matches {
-                        eprintln!(
-                            "  {} expected={} actual={}",
-                            d.fixture_path, d.expected, d.observed
-                        );
-                    }
-                }
-                digest_results = Some(dr);
-                return HarnessResult {
-                    reports,
-                    digest_results,
-                    coverage: None,
-                    coverage_minimums: None,
-                    tools: vec![
-                        exiftool_state.to_report(),
-                        xmllint_state.to_report(),
-                        imagemagick_state.to_report(),
-                        vips_state.to_report(),
-                    ],
-                    manifest_report,
-                    incomplete_reasons,
-                    strict,
-                    exit_code: Some(EXIT_DIGEST),
-                };
-            }
-        } else {
-            eprintln!("Digest verification: all {} digests match", dr.len());
-        }
-        digest_results = Some(dr);
-
-        let cov = conformance::check_coverage(m, &conformance::CoverageMinimums::default());
-        if !cov.passed {
-            eprintln!("Coverage check failed:");
-            for v in &cov.violations {
-                eprintln!("  - {}", v);
-            }
-            if strict {
-                coverage = Some(cov);
-                return HarnessResult {
-                    reports,
-                    digest_results,
-                    coverage,
-                    coverage_minimums: None,
-                    tools: vec![
-                        exiftool_state.to_report(),
-                        xmllint_state.to_report(),
-                        imagemagick_state.to_report(),
-                        vips_state.to_report(),
-                    ],
-                    manifest_report,
-                    incomplete_reasons,
-                    strict,
-                    exit_code: Some(EXIT_COVERAGE),
-                };
-            }
-        } else {
-            eprintln!("Coverage check: PASS");
-        }
-        coverage = Some(cov);
-
-        let tool_counts = m.count_by_authoring_tool();
-        eprintln!("Authoring tool breakdown:");
-        for (tool, count) in &tool_counts {
-            eprintln!("  {}: {}", tool, count);
-        }
-
-        if let Some(ref mut mr) = manifest_report {
-            let exercised: std::collections::HashSet<_> =
-                reports.iter().map(|r| r.fixture.as_str()).collect();
-            mr.unexercised_count = m
-                .entries
-                .iter()
-                .filter(|entry| !exercised.contains(entry.path.as_str()))
-                .count();
-        }
-    }
-
-    let coverage_minimums = conformance::CoverageMinimums::default();
-
-    let tools = vec![
-        exiftool_state.to_report(),
-        xmllint_state.to_report(),
-        imagemagick_state.to_report(),
-        vips_state.to_report(),
-    ];
-
-    if !exiftool_state.discovered && strict {
+    if !tools.exiftool.discovered && strict {
         incomplete_reasons.push("exiftool not found".to_string());
     }
-    if !imagemagick_state.discovered && strict {
+    if !tools.imagemagick.discovered && strict {
         incomplete_reasons.push("imagemagick not found".to_string());
     }
-    if !vips_state.discovered && strict {
+    if !tools.libvips.discovered && strict {
         incomplete_reasons.push("libvips not found".to_string());
     }
 
@@ -1750,13 +1812,111 @@ pub fn run_harness(
         reports,
         digest_results,
         coverage,
-        coverage_minimums: Some(coverage_minimums),
-        tools,
+        coverage_minimums: Some(conformance::CoverageMinimums::default()),
+        tools: tool_reports,
         manifest_report,
         incomplete_reasons,
         strict,
         exit_code: None,
     }
+}
+
+pub fn run_harness(
+    fixtures_dir: &Path,
+    strict: bool,
+    _json_path: Option<&Path>,
+    format_filter: &Option<String>,
+    manifest_path: Option<&Path>,
+) -> HarnessResult {
+    let mut tools = ToolStates::discover();
+    let mut incomplete_reasons = Vec::new();
+
+    let fixture_files = match prepare_fixtures(
+        fixtures_dir,
+        strict,
+        manifest_path,
+        format_filter,
+        &tools,
+        &mut incomplete_reasons,
+    ) {
+        Ok(files) => files,
+        Err(result) => return result,
+    };
+
+    let (manifest, mut manifest_report) =
+        match load_manifest_for_run(manifest_path, strict, &tools, &mut incomplete_reasons) {
+            Ok(state) => state,
+            Err(result) => return result,
+        };
+
+    let path_index = manifest.as_ref().map(|m| m.path_index());
+
+    let mut reports = Vec::new();
+
+    for file in &fixture_files {
+        if let Some(report) =
+            process_fixture(file, fixtures_dir, strict, path_index.as_ref(), &mut tools)
+        {
+            reports.push(report);
+        }
+    }
+
+    if let Some(ref m) = manifest {
+        append_unexercised_reports(m, &mut reports, strict);
+    }
+
+    let mut digest_results = None;
+    let mut coverage = None;
+
+    if let Some(ref m) = manifest {
+        match verify_manifest_digests(m, fixtures_dir, strict) {
+            DigestVerification::StrictFailure(dr) => {
+                return early_result(
+                    reports,
+                    Some(dr),
+                    None,
+                    &tools,
+                    manifest_report,
+                    incomplete_reasons,
+                    strict,
+                    Some(EXIT_DIGEST),
+                );
+            }
+            DigestVerification::Continue(dr) => {
+                digest_results = Some(dr);
+            }
+        }
+
+        match verify_manifest_coverage(m, strict) {
+            CoverageVerification::StrictFailure(cov) => {
+                return early_result(
+                    reports,
+                    digest_results,
+                    Some(cov),
+                    &tools,
+                    manifest_report,
+                    incomplete_reasons,
+                    strict,
+                    Some(EXIT_COVERAGE),
+                );
+            }
+            CoverageVerification::Continue(cov) => {
+                coverage = Some(cov);
+            }
+        }
+
+        report_manifest_authoring(m, &reports, &mut manifest_report);
+    }
+
+    complete_result(
+        reports,
+        digest_results,
+        coverage,
+        &tools,
+        manifest_report,
+        incomplete_reasons,
+        strict,
+    )
 }
 
 fn main() {

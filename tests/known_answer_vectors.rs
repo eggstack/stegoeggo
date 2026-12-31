@@ -6,17 +6,11 @@ use stegoeggo::detached::{
 use stegoeggo::provenance::{canonical_json, ProvenanceClaim};
 use stegoeggo::signing::SigningKey;
 
-// ============================================================================
-// Known-answer test vector: Ed25519 signing with fixed key
-// ============================================================================
-
-/// Fixed 32-byte secret key for deterministic test vectors.
 const FIXED_SECRET_KEY: [u8; 32] = [
     0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
     0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20,
 ];
 
-/// Fixed key ID for deterministic test vectors.
 const FIXED_KEY_ID: &[u8] = b"test-key-001";
 
 #[test]
@@ -83,10 +77,6 @@ fn test_known_answer_altered_claim_rejected() {
     );
 }
 
-// ============================================================================
-// Known-answer test vector: Canonical claim serialization
-// ============================================================================
-
 #[test]
 fn test_known_answer_canonical_claim_deterministic() {
     let claim = ProvenanceClaim::new(2)
@@ -139,10 +129,6 @@ fn test_known_answer_claim_digest_deterministic() {
     assert_eq!(digest1, digest2, "Claim digest must be deterministic");
     assert_eq!(digest1.len(), 32, "SHA-256 digest must be 32 bytes");
 }
-
-// ============================================================================
-// Known-answer test vector: Detached manifest
-// ============================================================================
 
 #[test]
 fn test_known_answer_manifest_roundtrip() {

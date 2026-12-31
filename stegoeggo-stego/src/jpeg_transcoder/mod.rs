@@ -1,8 +1,3 @@
-//! JPEG DCT Transcoder for steganography
-//!
-//! This module provides JPEG transcoding capabilities that preserve DCT coefficients,
-//! enabling steganographic embedding for byte-preserving JPEG fast paths.
-
 pub mod entropy;
 pub mod header;
 pub mod stego_f5;
@@ -25,6 +20,9 @@ pub enum CoefficientDecode {
 pub enum TranscoderError {
     #[error("Invalid JPEG format: {0}")]
     InvalidFormat(String),
+
+    #[error("{0}")]
+    LimitExceeded(String),
 
     #[error("Unsupported JPEG feature: {0}")]
     Unsupported(String),
@@ -144,10 +142,6 @@ pub fn probe_dct_support(header: &JpegHeader) -> DctSupport {
     DctSupport::Supported
 }
 
-/// Full DCT support probe including structural scan analysis.
-///
-/// Checks header properties plus scan count, EOI validity, and trailing
-/// segment presence. Accepts raw JPEG bytes for structural analysis.
 #[allow(dead_code)]
 pub fn probe_dct_support_full(header: &JpegHeader, jpeg_data: &[u8]) -> DctSupport {
     match checked_supported_structure(header, jpeg_data) {
@@ -186,8 +180,6 @@ fn checked_supported_structure(
     Ok(structure)
 }
 
-/// Main JPEG DCT Transcoder
-/// Provides lossless JPEG transcoding that preserves DCT coefficients
 pub struct JpegTranscoder;
 
 impl JpegTranscoder {
@@ -221,7 +213,6 @@ impl JpegTranscoder {
         })
     }
 
-    /// Decode JPEG and extract raw DCT coefficients
     pub fn decode_coefficients(jpeg_data: &[u8]) -> Result<(JpegHeader, Coefficients)> {
         match Self::decode_coefficients_with_probe(jpeg_data)? {
             CoefficientDecode::Supported {
@@ -235,9 +226,6 @@ impl JpegTranscoder {
         }
     }
 
-    /// Encode DCT coefficients back to JPEG using the original byte stream
-    /// for container preservation. Falls back to assemble_jpeg if no original
-    /// is provided.
     pub fn encode_coefficients(
         header: &JpegHeader,
         coefficients: &std::collections::HashMap<u8, Vec<[i16; 64]>>,
@@ -253,20 +241,13 @@ impl JpegTranscoder {
         }
     }
 
-    /// Assemble JPEG from header and scan data.
-    ///
-    /// This rebuilds the JPEG from parsed fields. It preserves APP0, APP1,
-    /// and COM markers stored in the header but drops unknown segments
-    /// (APP2, APP3, ..., APP13, APP14, DRI, etc.). Use
-    /// [`encode_coefficients_preserving`] for container-preserving output.
+    /// Rebuild JPEG from parsed fields, keeping only APP0, APP1, and COM; use `encode_coefficients_preserving` for full containers.
     fn assemble_jpeg(header: &JpegHeader, scan_data: &[u8]) -> Result<Vec<u8>> {
         let mut output = Vec::new();
 
-        // SOI
         output.push(0xFF);
         output.push(0xD8);
 
-        // APP0 (if present)
         if let Some(ref app0) = header.app0_marker {
             output.push(0xFF);
             output.push(0xE0);
@@ -281,7 +262,6 @@ impl JpegTranscoder {
             output.extend_from_slice(app0);
         }
 
-        // APP1 (EXIF, XMP, ICC profiles)
         for app1 in &header.app1_markers {
             output.push(0xFF);
             output.push(0xE1);
@@ -296,7 +276,6 @@ impl JpegTranscoder {
             output.extend_from_slice(app1);
         }
 
-        // COM - Comment markers (preserved from original)
         for com in &header.com_markers {
             output.push(0xFF);
             output.push(0xFE);
@@ -311,7 +290,6 @@ impl JpegTranscoder {
             output.extend_from_slice(com);
         }
 
-        // DQT - Quantization tables
         for table in header.quantization_tables.iter().flatten() {
             output.push(0xFF);
             output.push(0xDB);
@@ -321,7 +299,6 @@ impl JpegTranscoder {
             output.push((total_len >> 8) as u8);
             output.push((total_len & 0xFF) as u8);
 
-            // Precision: 0 = 8-bit, 1 = 16-bit
             let precision_bit = if table.precision == 16 { 1 } else { 0 };
             let table_info = (precision_bit << 4) | table.table_id;
             output.push(table_info);
@@ -343,10 +320,9 @@ impl JpegTranscoder {
             }
         }
 
-        // SOF0 - Start of Frame
         output.push(0xFF);
         output.push(0xC0);
-        // Length = 8 + 3 * num_components (includes the 2-byte length field itself)
+        // Length = 8 + 3 * num_components (includes the 2-byte length field).
         let sof_len = u16::try_from(8 + header.components.len() * 3).map_err(|_| {
             TranscoderError::InvalidFormat(format!(
                 "SOF length {} exceeds u16::MAX",
@@ -368,7 +344,6 @@ impl JpegTranscoder {
             output.push(comp.quant_table_id);
         }
 
-        // DHT - Huffman tables
         for t in header.huffman_tables_dc.iter().flatten() {
             Self::write_huffman_table(&mut output, 0, t.table_id, t)?;
         }
@@ -376,7 +351,6 @@ impl JpegTranscoder {
             Self::write_huffman_table(&mut output, 1, t.table_id, t)?;
         }
 
-        // SOS - Start of Scan
         output.push(0xFF);
         output.push(0xDA);
         let sos_len = u16::try_from(6 + header.components.len() * 2).map_err(|_| {
@@ -394,15 +368,13 @@ impl JpegTranscoder {
             output.push((comp.dc_table_id << 4) | comp.ac_table_id);
         }
 
-        // Spectral selection (baseline)
-        output.push(0); // Ss
-        output.push(63); // Se
-        output.push(0); // Ah/Al
+        // Baseline spectral selection: Ss, Se, Ah/Al.
+        output.push(0);
+        output.push(63);
+        output.push(0);
 
-        // Scan data
         output.extend_from_slice(scan_data);
 
-        // EOI
         output.push(0xFF);
         output.push(0xD9);
 
@@ -418,7 +390,7 @@ impl JpegTranscoder {
         output.push(0xFF);
         output.push(0xC4);
 
-        // Calculate length: 2 (length field itself) + 1 (info byte) + 16 (counts) + values
+        // 2-byte length + info byte + 16 counts + values.
         let mut len = 19;
         for &c in &table.counts {
             len += c as usize;
@@ -438,13 +410,7 @@ impl JpegTranscoder {
         Ok(())
     }
 
-    /// Encode DCT coefficients back to JPEG, preserving the original container.
-    ///
-    /// Walks the original byte stream, replacing only DQT markers (with the
-    /// modified quantization tables) and the SOS entropy-coded scan data (with
-    /// the newly encoded scan bytes). All other segments — APP0, APP1, APP2,
-    /// APP13, APP14, COM, DRI, unknown APP markers — are copied verbatim in
-    /// their original order.
+    /// Replace only DQT markers and SOS scan data; all other segments are copied verbatim in order.
     pub fn encode_coefficients_preserving(
         header: &JpegHeader,
         coefficients: &Coefficients,
@@ -454,7 +420,7 @@ impl JpegTranscoder {
         let scan_data = encoder.encode(coefficients)?;
 
         let mut output = Vec::with_capacity(original_jpeg.len() + scan_data.len());
-        output.extend_from_slice(&original_jpeg[0..2]); // SOI
+        output.extend_from_slice(&original_jpeg[0..2]);
 
         let mut pos = 2;
         let mut wrote_qtables = false;
@@ -473,9 +439,7 @@ impl JpegTranscoder {
             }
 
             if marker == 0xDA {
-                // Copy the original SOS header verbatim, replace scan data, append EOI.
-                // The SOS header includes component table assignments and spectral
-                // selection which must match the header state.
+                // Copy the SOS header verbatim so table assignments and spectral selection match, then replace scan data.
                 if pos + 4 > original_jpeg.len() {
                     return Err(TranscoderError::InvalidFormat(
                         "Truncated JPEG SOS header".to_string(),
@@ -494,10 +458,10 @@ impl JpegTranscoder {
                         "Truncated JPEG SOS segment".to_string(),
                     ));
                 }
-                output.extend_from_slice(&original_jpeg[pos..sos_end]); // SOS marker + header
+                output.extend_from_slice(&original_jpeg[pos..sos_end]);
                 output.extend_from_slice(&scan_data);
                 output.push(0xFF);
-                output.push(0xD9); // EOI
+                output.push(0xD9);
                 return Ok(output);
             }
 
@@ -584,10 +548,8 @@ impl JpegTranscoder {
 mod scan_utils {
     #[allow(dead_code)]
     pub fn get_scan_data_start(data: &[u8]) -> Option<usize> {
-        // Properly walk JPEG markers to find SOS (0xFFDA).
-        // Skips marker segments using their declared lengths to avoid
-        // false positives from 0xFF bytes in entropy-coded data.
-        let mut pos = 2; // skip SOI
+        // Skip segments by declared length so 0xFF bytes in entropy data cannot be mistaken for SOS.
+        let mut pos = 2;
         while pos + 4 <= data.len() {
             if data[pos] != 0xFF {
                 pos += 1;
@@ -596,7 +558,6 @@ mod scan_utils {
 
             let marker = data[pos + 1];
 
-            // SOS marker found — scan data starts after the SOS segment header
             if marker == 0xDA {
                 let len = ((data[pos + 2] as usize) << 8) | (data[pos + 3] as usize);
                 let scan_start = pos.checked_add(2).and_then(|p| p.checked_add(len))?;
@@ -606,22 +567,21 @@ mod scan_utils {
                 return Some(scan_start);
             }
 
-            // Standalone markers (no length field): RSTm (0xD0-0xD7), SOI (0xD8), EOI (0xD9)
+            // Standalone markers (no length field): RSTm (0xD0-0xD7), SOI (0xD8).
             if marker == 0xD9 {
-                return None; // EOI before SOS — no scan data
+                return None;
             }
             if (0xD0..=0xD7).contains(&marker) || marker == 0xD8 {
                 pos += 2;
                 continue;
             }
 
-            // Stuffed byte (0xFF 0x00) in entropy data — skip the pair
+            // Stuffed byte (0xFF 0x00) in entropy data.
             if marker == 0x00 {
                 pos += 2;
                 continue;
             }
 
-            // All other markers have a 2-byte length field after the marker byte
             if pos + 4 > data.len() {
                 return None;
             }
@@ -636,10 +596,6 @@ mod scan_utils {
     }
 }
 
-/// Check if JPEG bytes represent a progressive-encoded image.
-///
-/// Parses the JPEG header to detect progressive mode. Returns `false`
-/// for invalid or non-JPEG input.
 #[allow(dead_code)]
 fn is_progressive_jpeg(jpeg_data: &[u8]) -> bool {
     JpegHeader::parse(jpeg_data)
@@ -665,19 +621,15 @@ mod tests {
 
     #[test]
     fn get_scan_data_start_truncated_returns_none() {
-        // SOI + partial marker
         assert!(scan_utils::get_scan_data_start(&[0xFF, 0xD8, 0xFF]).is_none());
     }
 
-    /// Regression test for an out-of-bounds slice panic discovered by the fuzz
-    /// harness. A JPEG with a SOS marker near the end of the buffer whose
-    /// declared header length exceeds the buffer must return `None`, not panic.
     #[test]
     fn get_scan_data_start_oversized_sos_returns_none() {
         let malformed: &[u8] = &[
             0xFF, 0xD8, // SOI
             0xFF, 0xDA, // SOS
-            0xFF, 0xFF, // SOS header length = 0xFFFF (way past buffer end)
+            0xFF, 0xFF, // declared length 0xFFFF exceeds the buffer (fuzz regression)
             0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
         ];
         assert!(scan_utils::get_scan_data_start(malformed).is_none());
@@ -685,7 +637,6 @@ mod tests {
 
     #[test]
     fn assemble_jpeg_with_debug_assert() {
-        // Verify the assemble path produces valid output with debug assertions
         let header = JpegHeader::default();
         let scan_data = Vec::new();
         let result = JpegTranscoder::assemble_jpeg(&header, &scan_data);
@@ -817,19 +768,17 @@ mod tests {
         ];
         data.extend_from_slice(&dht_ac);
 
-        // First SOS
         let sos1 = [
             0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x7F, 0x80,
         ];
         data.extend_from_slice(&sos1);
 
-        // Second SOS (multi-scan)
         let sos2 = [
             0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x7F, 0x80,
         ];
         data.extend_from_slice(&sos2);
 
-        data.extend_from_slice(&[0xFF, 0xD9]); // EOI
+        data.extend_from_slice(&[0xFF, 0xD9]);
 
         let header = JpegHeader::parse(&data).unwrap();
         let support = probe_dct_support_full(&header, &data);
@@ -871,11 +820,9 @@ mod tests {
         ];
         data.extend_from_slice(&dht_ac);
 
-        // SOS
         let sos = [0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00];
         data.extend_from_slice(&sos);
 
-        // scan data, no EOI
         data.extend_from_slice(&[0x7F, 0x80]);
 
         let header = JpegHeader::parse(&data).unwrap();

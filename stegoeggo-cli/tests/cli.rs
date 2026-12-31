@@ -550,9 +550,6 @@ fn test_verify_unprotected_image() {
 
 #[test]
 fn test_verify_with_output_is_a_config_error_not_a_verify_result() {
-    // `--verify` never protects anything, so an `--output` path could only
-    // ever name a file that was never written. Reject the combination up
-    // front (exit 2) instead of dying later with a misleading exit 1.
     let tmp = tempfile::tempdir().unwrap();
     let input = tmp.path().join("input.png");
     let output = tmp.path().join("out.png");
@@ -1427,9 +1424,6 @@ fn test_legal_notice_preset_injects_metadata_without_stego() {
     let stdout = String::from_utf8_lossy(&result.stdout);
     let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let report = json.get("report").expect("Should have report");
-    // `docs/cli-usage.md` documents `--preset legal-notice` as rights metadata
-    // with no hidden marker. Selecting a channel preset must not drop the
-    // default rights policy and silently degrade the output to pixel-only.
     assert_eq!(
         report.get("metadata_injected").unwrap(),
         true,
@@ -2602,8 +2596,6 @@ fn inspect_ignores_an_unusable_ambient_key() {
 fn value_option_before_a_command_never_protects_the_command_token() {
     let temp = tempfile::tempdir().unwrap();
     create_test_png(&temp.path().join("plain.png"));
-    // A real file named `verify` is what previously turned the command token
-    // into a second protect input and exited 0 after writing both outputs.
     create_test_png(&temp.path().join("verify"));
 
     for args in [
@@ -2730,8 +2722,6 @@ fn channel_flags_keep_the_policy_visible_in_the_dry_run_plan() {
 fn non_unicode_option_value_before_a_command_never_protects_the_command_token() {
     let temp = tempfile::tempdir().unwrap();
     create_test_png(&temp.path().join("plain.png"));
-    // A real file named `verify` is what turns the command token into a second
-    // protect input and exits 0 after writing both outputs.
     create_test_png(&temp.path().join("verify"));
 
     #[cfg(unix)]
@@ -2768,8 +2758,6 @@ fn dry_run_still_honors_strict_on_error_severity_warnings() {
     let temp = tempfile::tempdir().unwrap();
     create_test_png(&temp.path().join("plain.png"));
 
-    // prohibited-see-constraints with no constraints is always an
-    // error-severity MissingRightsConstraints warning.
     let base = [
         "protect",
         "plain.png",
@@ -2938,8 +2926,6 @@ fn keygen_does_not_orphan_a_private_key_when_the_public_key_write_fails() {
     let key_dir = temp.path().join("keys");
     fs::create_dir_all(&key_dir).unwrap();
 
-    // A directory at the public key path cannot be opened for writing, so the
-    // public key write fails after the private key was already created.
     fs::create_dir_all(key_dir.join("key_public.pem")).unwrap();
 
     let output = Command::new(cli_bin())
@@ -2955,7 +2941,6 @@ fn keygen_does_not_orphan_a_private_key_when_the_public_key_write_fails() {
         "a failed keygen must not orphan a private key that blocks retry"
     );
 
-    // Removing the obstruction lets keygen succeed immediately.
     fs::remove_dir(key_dir.join("key_public.pem")).unwrap();
     let retry = Command::new(cli_bin())
         .arg("keygen")

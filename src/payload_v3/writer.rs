@@ -7,43 +7,7 @@ use crate::payload_v3::types::{
     V3_MAX_KEY_ID_LEN, V3_PAYLOAD_VERSION,
 };
 
-/// Builder for constructing a V3 payload.
-///
-/// # Wire Format
-///
-/// The payload consists of:
-/// - 32-byte core header
-/// - 0–32 byte key identifier
-/// - 0–128 byte TLV extension section
-/// - Variable-length authentication tag
-///
-/// Total size must not exceed [`V3_MAX_EMBEDDED_SIZE`] (256 bytes).
-///
-/// # Example
-///
-/// ```rust
-/// use stegoeggo::payload_v3::writer::PayloadBuilder;
-/// use stegoeggo::payload_v3::{
-///     AuthAlgorithm, ExtensionEntry, PayloadFlags, ProtectionChannels,
-/// };
-///
-/// let payload = PayloadBuilder::new()
-///     .seed(42)
-///     .intensity(50)
-///     .dmi_policy(2)
-///     .channels(ProtectionChannels {
-///         rights_metadata: true,
-///         hidden_marker: true,
-///         authentication: true,
-///     })
-///     .auth_algorithm(AuthAlgorithm::None)
-///     .build()
-///     .unwrap();
-///
-/// assert!(payload.len() <= 256);
-/// assert_eq!(&payload[0..2], &[0x53, 0x45]); // magic
-/// assert_eq!(payload[2], 3); // version
-/// ```
+/// Builder for a V3 payload; total size must not exceed [`V3_MAX_EMBEDDED_SIZE`] (256 bytes).
 pub struct PayloadBuilder {
     seed: u64,
     intensity: u16,
@@ -94,15 +58,7 @@ impl PayloadBuilder {
         self
     }
 
-    /// Set the embedding intensity as a whole percentage (0–100, where 100 =
-    /// 100.0%).
-    ///
-    /// The on-wire field is the application intensity (`f32` in 0.0–1.0)
-    /// multiplied by 100 and rounded, which is what
-    /// [`PayloadV3Header::intensity_f32`](crate::payload_v3::header::PayloadV3Header::intensity_f32)
-    /// divides back out. Passing 5000 therefore stores 5000 and reads back as
-    /// 50.0, not 0.5 — this scale has never changed and cannot, because every
-    /// payload ever written uses it.
+    /// Set the embedding intensity as a whole percentage (0–100, stored verbatim).
     #[must_use]
     pub fn intensity(mut self, intensity: u16) -> Self {
         self.intensity = intensity;
@@ -123,11 +79,7 @@ impl PayloadBuilder {
         self
     }
 
-    /// Set the key identifier.
-    ///
-    /// Length validation is deferred to [`PayloadBuilder::build`]; passing a
-    /// `key_id` longer than [`V3_MAX_KEY_ID_LEN`] will surface as a
-    /// [`PayloadV3ParseError`] from `build()` rather than panicking.
+    /// Set the key identifier; length is validated by [`PayloadBuilder::build`].
     #[must_use]
     pub fn key_id(mut self, key_id: Vec<u8>) -> Self {
         self.key_id = key_id;
@@ -197,26 +149,7 @@ impl PayloadBuilder {
         self
     }
 
-    /// Sign claim bytes and embed the Ed25519 signature in this payload.
-    ///
-    /// Adds the public key as an `Ed25519PublicKey` extension (0x0010),
-    /// the signature as an `Ed25519DetachedSig` extension (0x0011),
-    /// sets the auth algorithm to `Ed25519`, sets the auth tag to the
-    /// 64-byte signature, and marks the payload as signed.
-    ///
-    /// The caller should verify capacity before calling this method.
-    /// Use [`check_signature_capacity`](crate::signing::check_signature_capacity)
-    /// or [`SigningConfig::check_capacity`](crate::signing::SigningConfig::check_capacity)
-    /// to determine if the signature fits.
-    ///
-    /// # Arguments
-    ///
-    /// * `signing_key` — The Ed25519 signing key.
-    /// * `claim_bytes` — Canonical claim bytes to sign.
-    ///
-    /// # Returns
-    ///
-    /// The builder with signature fields populated.
+    /// Sign claim bytes and embed the Ed25519 public key and signature extensions.
     #[cfg(feature = "signatures")]
     #[must_use]
     pub fn embed_signature(
@@ -248,7 +181,6 @@ impl PayloadBuilder {
         self
     }
 
-    /// Compute the serialized extension section size in bytes.
     fn extension_size(&self) -> usize {
         if self.extensions.is_empty() {
             return 0;
@@ -260,17 +192,11 @@ impl PayloadBuilder {
         size
     }
 
-    /// Compute the header length (core + key_id + extensions).
     fn header_length(&self) -> usize {
         V3_CORE_SIZE + self.key_id.len() + self.extension_size()
     }
 
-    /// Build the payload bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PayloadV3ParseError`] if the payload exceeds size limits
-    /// or contains invalid field combinations.
+    /// Serialize the payload, returning an error if limits or field combinations are invalid.
     pub fn build(self) -> Result<Vec<u8>, PayloadV3ParseError> {
         if self.dmi_policy > V3_MAX_DMI_POLICY {
             return Err(PayloadV3ParseError::InvalidDmiPolicy(self.dmi_policy));
@@ -319,7 +245,6 @@ impl PayloadBuilder {
 
         let mut buf = Vec::with_capacity(total_length);
 
-        // Core header (32 bytes)
         buf.extend_from_slice(&V3_MAGIC);
         buf.push(V3_PAYLOAD_VERSION);
         buf.push(header_length as u8);
@@ -336,17 +261,14 @@ impl PayloadBuilder {
 
         debug_assert_eq!(buf.len(), V3_CORE_SIZE);
 
-        // Key ID
         buf.extend_from_slice(&self.key_id);
 
-        // Extensions (TLV)
         for ext in &self.extensions {
             buf.extend_from_slice(&ext.extension_type.to_le_bytes());
             buf.extend_from_slice(&(ext.data.len() as u16).to_le_bytes());
             buf.extend_from_slice(&ext.data);
         }
 
-        // Authentication tag
         buf.extend_from_slice(&self.auth_tag);
 
         debug_assert_eq!(buf.len(), total_length);
@@ -518,7 +440,6 @@ mod tests {
     fn test_default_flags() {
         let payload = PayloadBuilder::new().build().unwrap();
         let flags = u16::from_le_bytes([payload[6], payload[7]]);
-        // No flags should be set for empty payload
         assert_eq!(flags & 0x0003, 0);
     }
 

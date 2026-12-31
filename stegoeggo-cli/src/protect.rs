@@ -32,14 +32,10 @@ pub(crate) fn collect_input_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, Er
     Ok(files)
 }
 
-/// Longest prefix any supported magic signature needs.
+// Longest magic signature any supported format needs.
 const MAGIC_PREFIX_LEN: usize = 16;
 
-/// Read just enough leading bytes to classify a file.
-///
-/// `ImageOutputFormat::from_magic_bytes` only inspects a short signature, so a
-/// full `fs::read` here would buffer an entire large non-image (video, archive,
-/// sparse file) just to reject it.
+// `from_magic_bytes` reads only a short signature, avoiding buffering large non-images.
 pub(crate) fn read_magic_prefix(path: &Path) -> Result<Vec<u8>, Error> {
     use std::io::Read as _;
     let mut file = fs::File::open(path)?;
@@ -78,10 +74,7 @@ fn existing_mode(_path: &Path) -> Option<u32> {
     None
 }
 
-/// Mode a plain `File::create` would produce under the current umask.
-///
-/// `tempfile::NamedTempFile` always creates `0600`, so the atomic staging file
-/// is re-permissioned to this value after it is renamed into place.
+// Re-permission `NamedTempFile` (0600) to the umask-derived mode `File::create` uses.
 #[cfg(unix)]
 fn default_output_mode() -> Option<u32> {
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
@@ -305,33 +298,6 @@ pub(crate) fn output_looks_like_file(out: &Path) -> bool {
     out.is_file() || (!out.is_dir() && out.extension().is_some())
 }
 
-#[allow(dead_code)]
-#[allow(clippy::ptr_arg)]
-pub(crate) fn process_single_file(
-    input_path: &PathBuf,
-    output_dir: &Option<PathBuf>,
-    output_format: Option<ImageOutputFormat>,
-    request: &stegoeggo::ProtectionRequest,
-    verbose: bool,
-    override_output: Option<PathBuf>,
-) -> Result<(PathBuf, Vec<ProtectionWarning>), Error> {
-    let input_bytes = crate::bounded_read::read_image(
-        input_path,
-        request
-            .resource_limits()
-            .unwrap_or(&stegoeggo::resource_limits::ResourceLimits::default()),
-    )?;
-    process_single_file_with_bytes(
-        input_path,
-        &input_bytes,
-        output_dir,
-        output_format,
-        request,
-        verbose,
-        override_output,
-    )
-}
-
 #[allow(clippy::ptr_arg)]
 pub(crate) fn process_single_file_with_bytes(
     input_path: &PathBuf,
@@ -491,12 +457,9 @@ mod tests {
         let input = temp.path().join("photo.png");
         fs::write(&input, b"\x89PNG\r\n\x1a\n").unwrap();
 
-        // A bare relative output name has an empty parent; it must resolve against
-        // the current directory instead of failing to canonicalize.
         assert!(check_input_output_disjoint(&input, Path::new("photo_protected.png")).is_ok());
         assert!(check_input_output_disjoint(&input, Path::new("./photo_protected.png")).is_ok());
 
-        // An absolute path in a missing directory must still surface the real error.
         let missing_dir = temp.path().join("no-such-dir").join("out.png");
         assert!(check_input_output_disjoint(&input, &missing_dir).is_err());
     }

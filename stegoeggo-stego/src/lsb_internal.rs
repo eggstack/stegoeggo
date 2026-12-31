@@ -5,20 +5,10 @@ use image::{Rgba, RgbaImage};
 /// Default tile size for tiled steganographic embedding (64×64 pixels).
 pub const DEFAULT_TILE_SIZE: u32 = 64;
 
-/// Minimum tile size for tiled steganographic embedding (reserved).
-#[allow(dead_code)]
-pub const MIN_TILE_SIZE: u32 = 32;
-
-/// Redundancy applied by the tiled LSB embedding path.
-///
-/// Tiled embedding writes each payload bit exactly once, so this is the single
-/// source of truth for the value reported by [`EmbedReport::actual_redundancy`].
+/// Tiled embedding writes each payload bit once; reported by [`EmbedReport::actual_redundancy`].
 pub const TILED_REDUNDANCY: usize = 1;
 
-/// Derive a per-tile seed from a master seed and tile grid coordinates.
-///
-/// Uses splitmix64 mixing to produce a deterministic, independent seed
-/// for each tile position.
+/// Deterministic per-tile seed from splitmix64 mixing of the master seed and grid coordinates.
 pub fn tile_seed(master_seed: u64, tile_x: u32, tile_y: u32) -> u64 {
     let mut z = master_seed;
     z ^= (tile_x as u64).wrapping_mul(0x9E3779B97F4A7C15);
@@ -44,10 +34,6 @@ pub fn stego_permutation(index: usize, total_pixels: usize, seed: u64) -> usize 
     a.wrapping_mul(index as u64).wrapping_add(b) as usize % total_pixels
 }
 
-/// Convert a legacy flat pixel index to coordinates without truncation.
-///
-/// Returns `None` once the index leaves the `u32` coordinate domain, which
-/// only happens for carriers larger than `u32::MAX` pixels.
 #[inline(always)]
 fn legacy_pixel_coordinates(pixel_index: usize, width: u32) -> Option<(u32, u32)> {
     let x = u32::try_from(pixel_index % width as usize).ok()?;
@@ -55,23 +41,7 @@ fn legacy_pixel_coordinates(pixel_index: usize, width: u32) -> Option<(u32, u32)
     Some((x, y))
 }
 
-/// Cycle-walking permutation over `0..slot_count`.
-///
-/// Maps `index` through a linear congruential step modulo the next power
-/// of two `m`, then walks the cycle until the value falls inside
-/// `0..slot_count`. The walk is bounded at 256 steps; beyond that the
-/// construction falls back to `splitmix64(x) % slot_count`. The fallback
-/// is not proven bijective for arbitrary `a,b,m` but guarantees termination.
-/// Exhaustive injectivity is verified by tests for the documented small and
-/// medium domains only; the mapping is byte-frozen (V2) for compatibility
-/// and must not be assumed bijective outside the tested domains. Chi-squared
-/// uniformity is checked in tests for several `(seed, slot_count)` pairs.
-/// Accepted domain is exactly the carrier domain: `slot_count` always comes
-/// from checked `lsb_available_slots` over `u32` dimensions (`None` on
-/// overflow), and this function additionally returns `None` when
-/// `checked_next_power_of_two` overflows. No larger abstract domain is
-/// claimed. This construction is not NIST SP 800-38G FPE and makes no
-/// cryptographic-security claim.
+/// Byte-frozen V2 cycle-walking permutation; bounded at 256 steps and not proven bijective on all domains.
 #[inline(always)]
 pub fn stego_permutation_v2(index: usize, slot_count: usize, seed: u64) -> Option<usize> {
     permutation_v2_core(index, slot_count, seed).map(|(slot, _, _)| slot)
@@ -130,9 +100,7 @@ pub fn carrier_v2_slot_to_pixel_channel(
     Some((pixel_index, channel))
 }
 
-/// Returns the total number of independent pixel-channel carrier slots
-/// available in an image of the given dimensions.
-///
+/// Total independent RGB pixel-channel carrier slots for the given dimensions.
 #[inline(always)]
 pub fn lsb_available_slots(width: u32, height: u32) -> Option<usize> {
     (width as usize)
@@ -149,13 +117,7 @@ pub(crate) fn checked_lsb_available_slots(
     })
 }
 
-/// Required carrier slots for a V2 payload under the exact capacity model.
-///
-/// Each payload bit consumes `STEGO_SPREAD_FACTOR * redundancy` logical
-/// slots. Exactness (no inter-replica collision) is verified for the
-/// documented small/medium domains; outside those domains it is an
-/// operational assumption, not a proven invariant. The mapping itself is
-/// byte-frozen for compatibility.
+/// Required V2 slots: `payload_bits * STEGO_SPREAD_FACTOR * redundancy`, byte-frozen.
 #[inline(always)]
 pub fn lsb_required_capacity_v2(payload_bits: usize, redundancy: usize) -> usize {
     payload_bits
@@ -167,29 +129,6 @@ pub fn lsb_required_capacity_v2(payload_bits: usize, redundancy: usize) -> usize
 #[inline(always)]
 pub fn lsb_required_slots_legacy(payload_bits: usize) -> usize {
     payload_bits.saturating_mul(STEGO_SPREAD_FACTOR)
-}
-
-#[allow(dead_code)]
-pub fn lsb_capacity_for_image(
-    width: u32,
-    height: u32,
-    payload_bits: usize,
-    redundancy: usize,
-) -> (usize, Option<usize>) {
-    (
-        lsb_required_capacity_v2(payload_bits, redundancy),
-        lsb_available_slots(width, height),
-    )
-}
-
-pub fn bytes_to_bits(bytes: &[u8]) -> Vec<u8> {
-    let mut bits = Vec::with_capacity(bytes.len() * 8);
-    for byte in bytes {
-        for i in 0..8 {
-            bits.push((byte >> i) & 1);
-        }
-    }
-    bits
 }
 
 #[inline]
@@ -212,6 +151,7 @@ pub fn bits_to_bytes(bits: &[u8]) -> Vec<u8> {
     bytes
 }
 
+#[cfg(test)]
 pub fn embed_bit_in_pixel(output: &mut RgbaImage, x: u32, y: u32, channel: usize, bit: u8) {
     let pixel = output.get_pixel(x, y);
     let old_val = pixel[channel];
@@ -239,19 +179,12 @@ pub(crate) fn apply_lsb_bit(old_val: u8, x: u32, y: u32) -> u8 {
     }
 }
 
-/// Private carrier access for the shared LSB V2 mutation/extraction core.
-///
-/// Implemented by `RgbaImage`, borrowed pixel views, and tile windows.
-/// Coordinates are logical carrier coordinates; implementations map them
-/// to physical storage. Out-of-range coordinates return `None` and fail
-/// the operation gracefully instead of panicking.
 pub(crate) trait PixelCarrier {
     fn carrier_width(&self) -> u32;
     fn carrier_height(&self) -> u32;
     fn read_channel(&self, x: u32, y: u32, channel: usize) -> Option<u8>;
 }
 
-/// Private mutable carrier access for the shared LSB V2 mutation core.
 pub(crate) trait PixelCarrierMut: PixelCarrier {
     fn write_channel_bit(&mut self, x: u32, y: u32, channel: usize, bit: u8) -> Option<()>;
 }
@@ -286,7 +219,6 @@ impl PixelCarrierMut for RgbaImage {
     }
 }
 
-/// Private immutable tile window over a carrier, avoiding tile-copy allocation.
 pub(crate) struct TileWindow<'a, C: PixelCarrier + ?Sized> {
     inner: &'a C,
     x0: u32,
@@ -323,7 +255,6 @@ impl<C: PixelCarrier + ?Sized> PixelCarrier for TileWindow<'_, C> {
     }
 }
 
-/// Private mutable tile window over a carrier, avoiding tile-copy allocation.
 pub(crate) struct TileWindowMut<'a, C: PixelCarrierMut + ?Sized> {
     inner: &'a mut C,
     x0: u32,
@@ -365,76 +296,6 @@ impl<C: PixelCarrierMut + ?Sized> PixelCarrierMut for TileWindowMut<'_, C> {
         let ax = self.x0.checked_add(x)?;
         let ay = self.y0.checked_add(y)?;
         self.inner.write_channel_bit(ax, ay, channel, bit)
-    }
-}
-
-#[allow(dead_code)]
-pub fn embed_lsb(img: &RgbaImage, payload: &[u8], seed: u64) -> EmbedOutcome<RgbaImage> {
-    let (width, height) = img.dimensions();
-    let mut output = img.clone();
-
-    let payload_bits = bytes_to_bits(payload);
-
-    let Some(total_pixels) = (width as usize).checked_mul(height as usize) else {
-        return EmbedOutcome::SkippedCapacity {
-            output,
-            payload_bytes: payload.len(),
-            required_capacity: lsb_required_slots_legacy(payload_bits.len()),
-            available_capacity: 0,
-            path: crate::types::EmbedPath::Lsb,
-        };
-    };
-    let total_pixels_needed = payload_bits
-        .len()
-        .saturating_mul(STEGO_SPREAD_FACTOR)
-        .div_ceil(3);
-    let Some(available_slots) = lsb_available_slots(width, height) else {
-        return EmbedOutcome::SkippedCapacity {
-            output,
-            payload_bytes: payload.len(),
-            required_capacity: usize::MAX,
-            available_capacity: 0,
-            path: crate::types::EmbedPath::Lsb,
-        };
-    };
-    let required_slots = lsb_required_slots_legacy(payload_bits.len());
-
-    if total_pixels_needed > total_pixels {
-        return EmbedOutcome::SkippedCapacity {
-            output,
-            payload_bytes: payload.len(),
-            required_capacity: required_slots,
-            available_capacity: available_slots,
-            path: crate::types::EmbedPath::Lsb,
-        };
-    }
-
-    for (i, &bit) in payload_bits.iter().enumerate() {
-        let channel = i % 3;
-        for s in 0..STEGO_SPREAD_FACTOR {
-            let logical = i * STEGO_SPREAD_FACTOR + s;
-            let idx = stego_permutation(logical, total_pixels, seed);
-
-            let Some((x, y)) = legacy_pixel_coordinates(idx, width) else {
-                return EmbedOutcome::SkippedCapacity {
-                    output,
-                    payload_bytes: payload.len(),
-                    required_capacity: required_slots,
-                    available_capacity: available_slots,
-                    path: crate::types::EmbedPath::Lsb,
-                };
-            };
-
-            embed_bit_in_pixel(&mut output, x, y, channel, bit);
-        }
-    }
-
-    EmbedOutcome::Embedded {
-        output,
-        payload_bytes: payload.len(),
-        required_capacity: required_slots,
-        available_capacity: available_slots,
-        path: crate::types::EmbedPath::Lsb,
     }
 }
 
@@ -660,20 +521,7 @@ pub(crate) fn embed_v2_in_place_carrier<C: PixelCarrierMut>(
     }
 }
 
-/// Extract LSB V2 payload with majority voting.
-///
-/// For even `redundancy` values (`replicas_per_bit` even), a tied vote
-/// (`ones * 2 == replicas_per_bit`) is treated as extraction failure and
-/// returns `None` (fail-closed). This matches the F5 DCT path
-/// ([`crate::jpeg_transcoder::DctStegoF5::extract_f5`]) which returns an
-/// empty vector on even-redundancy ties to signal ambiguity. Both carriers
-/// treat a tie as tamper-detected; the carrier-level public helpers
-/// (`stego::lsb::extract`, `stego::jpeg::extract`) normalize the two
-/// sentinels to `StegoError::MalformedInput`, and the application
-/// verification pipeline maps them to `NotFound` (indistinguishable from
-/// absence) for the high-level `VerificationReport` — callers that need
-/// explicit tamper evidence should prefer odd redundancy (1,3,5…) or
-/// inspect the carrier error directly.
+/// Extract V2 payload; even-redundancy ties fail closed as `None` (normalized to `MalformedInput` by public helpers), so prefer odd redundancy.
 pub fn extract_lsb_v2(
     img: &RgbaImage,
     expected_bits: usize,
@@ -756,19 +604,69 @@ pub fn embed_lsb_tiled(
     }
 }
 
-struct TiledEmbedPlan {
+struct FullTile {
+    tile_x: u32,
+    tile_y: u32,
     x0: u32,
     y0: u32,
     sub_w: u32,
     sub_h: u32,
-    seed_for_embed: u64,
-    tile_available: usize,
 }
 
-struct TiledTileScan {
-    tile_required: usize,
-    tile_available: usize,
-    embed: Option<TiledEmbedPlan>,
+struct FullTileIter {
+    width: u32,
+    height: u32,
+    tile_size: u32,
+    tile_x: u32,
+    tile_y: u32,
+}
+
+impl FullTileIter {
+    fn new(width: u32, height: u32, tile_size: u32) -> Self {
+        Self {
+            width,
+            height,
+            tile_size,
+            tile_x: 0,
+            tile_y: 0,
+        }
+    }
+}
+
+impl Iterator for FullTileIter {
+    type Item = FullTile;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let y0 = self.tile_y.saturating_mul(self.tile_size);
+            if y0 >= self.height {
+                return None;
+            }
+            let x0 = self.tile_x.saturating_mul(self.tile_size);
+            if x0 >= self.width {
+                self.tile_x = 0;
+                self.tile_y += 1;
+                continue;
+            }
+            let x1 = x0.saturating_add(self.tile_size).min(self.width);
+            let y1 = y0.saturating_add(self.tile_size).min(self.height);
+            let sub_w = x1 - x0;
+            let sub_h = y1 - y0;
+            let tile = FullTile {
+                tile_x: self.tile_x,
+                tile_y: self.tile_y,
+                x0,
+                y0,
+                sub_w,
+                sub_h,
+            };
+            self.tile_x += 1;
+            if sub_w < self.tile_size || sub_h < self.tile_size {
+                continue;
+            }
+            return Some(tile);
+        }
+    }
 }
 
 pub fn embed_lsb_tiled_in_place(
@@ -816,82 +714,46 @@ pub(crate) fn embed_tiled_carrier<C: PixelCarrierMut>(
         };
     };
 
-    let mut scans = Vec::new();
-    let mut total_required = 0usize;
-    let mut total_available = 0usize;
-
-    let mut tile_y: u32 = 0;
-    while tile_y.saturating_mul(tile_size) < height {
-        let y0 = tile_y.saturating_mul(tile_size);
-
-        let mut tile_x: u32 = 0;
-        while tile_x.saturating_mul(tile_size) < width {
-            let x0 = tile_x.saturating_mul(tile_size);
-            let x1 = x0.saturating_add(tile_size).min(width);
-            let y1 = y0.saturating_add(tile_size).min(height);
-            let sub_w = x1 - x0;
-            let sub_h = y1 - y0;
-
-            if sub_w < tile_size || sub_h < tile_size {
-                tile_x += 1;
-                continue;
-            }
-
-            let local_seed = tile_seed(master_seed, tile_x, tile_y);
-            let Some(tile_available) = lsb_available_slots(sub_w, sub_h) else {
-                return InPlaceEmbedReport {
-                    embedded: false,
-                    payload_bytes: payload.len(),
-                    required_capacity: usize::MAX,
-                    available_capacity: total_available,
-                    actual_redundancy: TILED_REDUNDANCY,
-                };
-            };
-
-            let embed = (tile_available >= tile_required
-                && bit_len > 0
-                && tile_available.checked_next_power_of_two().is_some())
-            .then(|| TiledEmbedPlan {
-                x0,
-                y0,
-                sub_w,
-                sub_h,
-                seed_for_embed: local_seed.wrapping_mul(crate::constants::STEGO_OFFSET_SEED_1),
-                tile_available,
-            });
-            scans.push(TiledTileScan {
-                tile_required,
-                tile_available,
-                embed,
-            });
-
-            total_required = total_required.saturating_add(tile_required);
-            total_available = total_available.saturating_add(tile_available);
-            tile_x += 1;
-        }
-        tile_y += 1;
-    }
-
-    if scans.iter().all(|scan| scan.embed.is_none()) {
+    let full_tiles = ((width / tile_size) as usize).saturating_mul((height / tile_size) as usize);
+    let Some(tile_available) = lsb_available_slots(tile_size, tile_size) else {
         return InPlaceEmbedReport {
             embedded: false,
             payload_bytes: payload.len(),
-            required_capacity: total_required,
-            available_capacity: total_available,
+            required_capacity: usize::MAX,
+            available_capacity: 0,
             actual_redundancy: TILED_REDUNDANCY,
         };
+    };
+    if tile_available < tile_required
+        || bit_len == 0
+        || tile_available.checked_next_power_of_two().is_none()
+    {
+        return InPlaceEmbedReport {
+            embedded: false,
+            payload_bytes: payload.len(),
+            required_capacity: tile_required.saturating_mul(full_tiles),
+            available_capacity: tile_available.saturating_mul(full_tiles),
+            actual_redundancy: TILED_REDUNDANCY,
+        };
+    }
+
+    let mut total_required = 0usize;
+    let mut total_available = 0usize;
+    // Totals come from a separate walk so the embed pass needs no per-tile storage.
+    for _ in FullTileIter::new(width, height, tile_size) {
+        total_required = total_required.saturating_add(tile_required);
+        total_available = total_available.saturating_add(tile_available);
     }
 
     let replicas_per_bit = STEGO_SPREAD_FACTOR;
     let mut run_required = 0usize;
     let mut run_available = 0usize;
-    for scan in &scans {
-        run_required = run_required.saturating_add(scan.tile_required);
-        run_available = run_available.saturating_add(scan.tile_available);
-        let Some(plan) = &scan.embed else {
-            continue;
-        };
-        let mut window = TileWindowMut::new(carrier, plan.x0, plan.y0, plan.sub_w, plan.sub_h);
+    for tile in FullTileIter::new(width, height, tile_size) {
+        run_required = run_required.saturating_add(tile_required);
+        run_available = run_available.saturating_add(tile_available);
+        let local_seed = tile_seed(master_seed, tile.tile_x, tile.tile_y);
+        let seed_for_embed = local_seed.wrapping_mul(crate::constants::STEGO_OFFSET_SEED_1);
+        let mut window = TileWindowMut::new(carrier, tile.x0, tile.y0, tile.sub_w, tile.sub_h);
         for i in 0..bit_len {
             let bit = payload_bit(payload, i);
             for s in 0..replicas_per_bit {
@@ -899,10 +761,10 @@ pub(crate) fn embed_tiled_carrier<C: PixelCarrierMut>(
                     .checked_mul(replicas_per_bit)
                     .and_then(|v| v.checked_add(s));
                 let slot = logical.and_then(|logical| {
-                    stego_permutation_v2(logical, plan.tile_available, plan.seed_for_embed)
+                    stego_permutation_v2(logical, tile_available, seed_for_embed)
                 });
                 let pixel_channel = slot.and_then(|slot| {
-                    carrier_v2_slot_to_pixel_channel(slot, plan.sub_w, plan.sub_h)
+                    carrier_v2_slot_to_pixel_channel(slot, tile.sub_w, tile.sub_h)
                 });
                 let Some((pixel_index, slot_channel)) = pixel_channel else {
                     return InPlaceEmbedReport {
@@ -913,7 +775,7 @@ pub(crate) fn embed_tiled_carrier<C: PixelCarrierMut>(
                         actual_redundancy: TILED_REDUNDANCY,
                     };
                 };
-                let Ok(lx) = u32::try_from(pixel_index % plan.sub_w as usize) else {
+                let Ok(lx) = u32::try_from(pixel_index % tile.sub_w as usize) else {
                     return InPlaceEmbedReport {
                         embedded: false,
                         payload_bytes: payload.len(),
@@ -922,7 +784,7 @@ pub(crate) fn embed_tiled_carrier<C: PixelCarrierMut>(
                         actual_redundancy: TILED_REDUNDANCY,
                     };
                 };
-                let Ok(ly) = u32::try_from(pixel_index / plan.sub_w as usize) else {
+                let Ok(ly) = u32::try_from(pixel_index / tile.sub_w as usize) else {
                     return InPlaceEmbedReport {
                         embedded: false,
                         payload_bytes: payload.len(),
@@ -956,17 +818,9 @@ pub(crate) fn embed_tiled_carrier<C: PixelCarrierMut>(
     }
 }
 
-/// Maximum tile-grid coordinate probed per axis during tiled recovery.
-///
-/// Matches the application tiled search domain so generic framed recovery
-/// remains compatible with payloads embedded by the current tiled path.
+/// Maximum tile-grid coordinate probed per axis during tiled recovery; matches the application search domain.
 pub(crate) const TILED_MAX_GRID: u32 = 16;
 
-/// Enumerate bounded crop-origin candidates for tiled recovery.
-///
-/// Origins step by `tile_size / 2` (minimum 1) in row-major order until
-/// `max_origins` is reached. Uses saturating arithmetic so untrusted tile
-/// sizes cannot overflow the scan.
 pub(crate) fn tiled_origins(
     width: u32,
     height: u32,
@@ -999,20 +853,11 @@ pub(crate) fn tiled_origins(
     origins
 }
 
-/// Derive the carrier seed for one tiled candidate.
-///
-/// Mirrors the tiled embed seed derivation (`tile_seed` mixed per tile
-/// coordinate, then multiplied by the offset constant with a 5-pass history
-/// for compatibility with payloads embedded by the current path).
 pub(crate) fn tiled_candidate_seed(master_seed: u64, tile_x: u32, tile_y: u32, pass: u32) -> u64 {
     let local = tile_seed(master_seed, tile_x, tile_y);
     local.wrapping_mul(crate::constants::STEGO_OFFSET_SEED_1.wrapping_add(pass as u64))
 }
 
-/// Shared bounded tiled raw-extraction core over any pixel carrier.
-///
-/// Reads tile windows in place without allocating cropped copies. Returns
-/// the first candidate in deterministic scan order.
 pub(crate) fn extract_tiled_carrier<C: PixelCarrier>(
     carrier: &C,
     payload_len: usize,
@@ -1073,12 +918,6 @@ pub(crate) fn extract_tiled_carrier<C: PixelCarrier>(
     })
 }
 
-/// Shared bounded tiled framed-extraction core over any pixel carrier.
-///
-/// Recovers the frame header with bounded search, validates the declared
-/// length against frame bounds and per-tile carrier capacity before full
-/// extraction, then recovers the full frame from the same candidate identity
-/// (origin, tile-grid seed, pass) and validates CRC32.
 pub(crate) fn extract_tiled_framed_carrier<C: PixelCarrier>(
     carrier: &C,
     seed: u64,
@@ -1149,7 +988,7 @@ pub(crate) fn extract_tiled_framed_carrier<C: PixelCarrier>(
     Err(super::StegoError::FrameNotFound)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn crop_rgba(src: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> RgbaImage {
     let mut out = RgbaImage::new(w, h);
     let (width, height) = src.dimensions();
@@ -1165,21 +1004,6 @@ pub fn crop_rgba(src: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> RgbaImage {
         }
     }
     out
-}
-
-#[allow(dead_code)]
-pub fn blit_rgba(dst: &mut RgbaImage, x: u32, y: u32, src: &RgbaImage) {
-    if x >= dst.width() || y >= dst.height() {
-        return;
-    }
-    let width = src.width().min(dst.width() - x);
-    let height = src.height().min(dst.height() - y);
-    for dy in 0..height {
-        for dx in 0..width {
-            let p = src.get_pixel(dx, dy);
-            dst.put_pixel(x + dx, y + dy, *p);
-        }
-    }
 }
 
 pub fn embed_seed_lsb_fallback(img: &mut RgbaImage, seed: u64) {
@@ -1256,25 +1080,7 @@ pub fn extract_seed_lsb_fallback(img: &RgbaImage) -> Option<u64> {
     Some(seed)
 }
 
-/// Configuration for LSB carrier operations.
-///
-/// Controls the seed, redundancy, and optional tile size for pixel-domain
-/// steganographic embedding and extraction.
-///
-/// Use [`LsbConfig::new`] for compile-time-valid values and
-/// [`LsbConfig::try_new`] / [`LsbConfig::try_with_redundancy`] when the
-/// redundancy comes from untrusted input (configuration files, CLI parsing,
-/// network requests, etc.).
-///
-/// # Examples
-///
-/// ```rust
-/// use stegoeggo_stego::lsb::LsbConfig;
-///
-/// let config = LsbConfig::new(42);
-/// assert_eq!(config.seed(), 42);
-/// assert_eq!(config.redundancy(), 2);
-/// ```
+/// Configuration for LSB carrier operations (seed and redundancy).
 #[derive(Debug, Clone)]
 pub struct LsbConfig {
     seed: u64,
@@ -1291,41 +1097,13 @@ impl LsbConfig {
         }
     }
 
-    /// Fallible constructor that validates the redundancy up front.
-    ///
-    /// Use this when the redundancy value comes from untrusted input. Returns
-    /// [`StegoError::InvalidConfig`](crate::StegoError::InvalidConfig) if `redundancy` is outside `1..=10`.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use stegoeggo_stego::lsb::LsbConfig;
-    ///
-    /// let config = LsbConfig::try_new(42, 3)?;
-    /// assert_eq!(config.redundancy(), 3);
-    /// # Ok::<_, stegoeggo_stego::StegoError>(())
-    /// ```
+    /// Fallible constructor rejecting redundancy outside `1..=10`; use for untrusted input.
     pub fn try_new(seed: u64, redundancy: usize) -> Result<Self, super::StegoError> {
         crate::constants::validate_redundancy(redundancy)?;
         Ok(Self { seed, redundancy })
     }
 
     /// Infallible constructor from a validated [`Redundancy`](crate::Redundancy).
-    ///
-    /// This is the recommended configuration primitive for runtime values:
-    /// validation happens once in [`Redundancy::from_usize`] with identical
-    /// semantics in every build profile.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use stegoeggo_stego::lsb::LsbConfig;
-    /// use stegoeggo_stego::Redundancy;
-    ///
-    /// let config = LsbConfig::from_redundancy(42, Redundancy::new(3)?);
-    /// assert_eq!(config.redundancy(), 3);
-    /// # Ok::<_, stegoeggo_stego::StegoError>(())
-    /// ```
     #[must_use]
     pub fn from_redundancy(seed: u64, redundancy: crate::Redundancy) -> Self {
         Self {
@@ -1334,15 +1112,7 @@ impl LsbConfig {
         }
     }
 
-    /// Set the redundancy level (1–10). Higher redundancy increases
-    /// robustness at the cost of reduced capacity.
-    ///
-    /// Compatibility builder for compile-time-constant values. Out-of-range
-    /// values are clamped to `1..=10` in all profiles; prefer
-    /// [`LsbConfig::try_with_redundancy`](Self::try_with_redundancy) or
-    /// [`LsbConfig::with_redundancy_value`](Self::with_redundancy_value) when
-    /// the value is not statically known to be in `1..=10` (for example
-    /// values from configuration files, CLI flags, or network payloads).
+    /// Set redundancy, clamping out-of-range values; prefer validated setters for runtime values.
     #[must_use]
     pub fn with_redundancy(mut self, redundancy: usize) -> Self {
         if !(1..=10).contains(&redundancy) {
@@ -1353,22 +1123,7 @@ impl LsbConfig {
         self
     }
 
-    /// Fallible variant of [`with_redundancy`](Self::with_redundancy).
-    ///
-    /// Returns [`StegoError::InvalidConfig`](crate::StegoError::InvalidConfig) if `redundancy` is outside
-    /// `1..=10`. Prefer this over [`with_redundancy`](Self::with_redundancy)
-    /// when the value is derived from runtime configuration.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use stegoeggo_stego::lsb::LsbConfig;
-    ///
-    /// let user_redundancy: usize = 0;
-    /// let result = LsbConfig::new(42).try_with_redundancy(user_redundancy);
-    /// assert!(result.is_err());
-    /// # Ok::<_, stegoeggo_stego::StegoError>(())
-    /// ```
+    /// Fallible [`with_redundancy`](Self::with_redundancy), rejecting values outside `1..=10`.
     pub fn try_with_redundancy(mut self, redundancy: usize) -> Result<Self, super::StegoError> {
         crate::constants::validate_redundancy(redundancy)?;
         self.redundancy = redundancy;
@@ -1376,19 +1131,6 @@ impl LsbConfig {
     }
 
     /// Infallible setter from a validated [`Redundancy`](crate::Redundancy).
-    ///
-    /// Recommended over [`with_redundancy`](Self::with_redundancy) for
-    /// runtime values: the contract is identical in every build profile.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use stegoeggo_stego::lsb::LsbConfig;
-    /// use stegoeggo_stego::Redundancy;
-    ///
-    /// let config = LsbConfig::new(42).with_redundancy_value(Redundancy::MAX);
-    /// assert_eq!(config.redundancy(), 10);
-    /// ```
     #[must_use]
     pub fn with_redundancy_value(mut self, redundancy: crate::Redundancy) -> Self {
         self.redundancy = redundancy.get_usize();
@@ -1414,28 +1156,7 @@ impl LsbConfig {
     }
 }
 
-/// Query the available LSB capacity for an RGBA image.
-///
-/// Returns a [`CapacityReport`](super::CapacityReport) indicating how many
-/// payload bytes can be embedded with the given configuration.
-///
-/// # Arguments
-///
-/// * `img` — The RGBA image to query.
-/// * `payload_len` — Desired payload length in bytes.
-/// * `config` — LSB carrier configuration.
-///
-/// # Examples
-///
-/// ```rust
-/// use image::RgbaImage;
-/// use stegoeggo_stego::lsb::{self, LsbConfig};
-///
-/// let img = RgbaImage::new(100, 100);
-/// let config = LsbConfig::new(42);
-/// let report = lsb::capacity(&img, 100, &config).unwrap();
-/// assert!(report.is_sufficient());
-/// ```
+/// Query available LSB capacity for an RGBA image and payload length in bytes.
 #[must_use = "capacity reports should be inspected"]
 pub fn capacity(
     img: &RgbaImage,
@@ -1456,32 +1177,7 @@ pub fn capacity(
     })
 }
 
-/// Embed arbitrary bytes into an RGBA image using V2 corrected carrier LSB.
-///
-/// Returns an [`EmbedReport`](super::EmbedReport) with the output
-/// [`RgbaImage`] and capacity information. No image encoding is performed.
-///
-/// # Arguments
-///
-/// * `img` — The RGBA image to embed into.
-/// * `payload` — Arbitrary bytes to embed.
-/// * `config` — LSB carrier configuration.
-///
-/// # Errors
-///
-/// Returns [`StegoError::EmptyCarrier`](crate::StegoError::EmptyCarrier) if the image has zero pixels.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// use image::RgbaImage;
-/// use stegoeggo_stego::lsb::{self, LsbConfig};
-///
-/// let img = RgbaImage::new(100, 100);
-/// let config = LsbConfig::new(42);
-/// let report = lsb::embed(&img, b"secret message", &config).unwrap();
-/// assert!(report.embedded);
-/// ```
+/// Embed arbitrary bytes; zero-pixel images return `EmptyCarrier` and empty payloads return `InvalidConfig`.
 pub fn embed(
     img: &RgbaImage,
     payload: &[u8],
@@ -1510,11 +1206,7 @@ pub fn embed(
     })
 }
 
-/// Embed arbitrary bytes into an RGBA image in place using V2 corrected carrier LSB.
-///
-/// Unlike [`embed`], this operation mutates the caller's image and does not
-/// allocate a replacement image. Capacity is checked before the first pixel
-/// mutation, so an insufficient carrier is left unchanged.
+/// Embed in place with capacity checked before the first mutation, leaving insufficient carriers unchanged.
 pub fn embed_in_place(
     img: &mut RgbaImage,
     payload: &[u8],
@@ -1539,30 +1231,7 @@ pub fn embed_in_place(
     ))
 }
 
-/// Extract arbitrary bytes from an RGBA image using V2 corrected carrier LSB.
-///
-/// # Arguments
-///
-/// * `img` — The RGBA image to extract from.
-/// * `payload_len` — Expected payload length in bytes.
-/// * `config` — LSB carrier configuration (must match the embedding config).
-///
-/// # Errors
-///
-/// Returns [`StegoError::MalformedInput`](crate::StegoError::MalformedInput) if extraction produces invalid data.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// use image::RgbaImage;
-/// use stegoeggo_stego::lsb::{self, LsbConfig};
-///
-/// # let img = RgbaImage::new(100, 100);
-/// # let config = LsbConfig::new(42);
-/// # let embedded = lsb::embed(&img, b"secret", &config).unwrap();
-/// let recovered = lsb::extract(&embedded.output, 6, &config).unwrap();
-/// assert_eq!(&recovered, b"secret");
-/// ```
+/// Extract arbitrary bytes, returning `MalformedInput` on invalid data.
 pub fn extract(
     img: &RgbaImage,
     payload_len: usize,
@@ -1609,8 +1278,6 @@ mod tests {
     #[test]
     fn extract_lsb_range_still_accepts_an_in_bounds_slice() {
         let img = uniform_image(64, 64, 128);
-        // 8 bits is one packed byte; `offset + count == expected_bits` is the
-        // last in-bounds slice, anything past it is rejected.
         assert_eq!(
             extract_lsb_range(&img, 16, 0, 8, 42).map(|v| v.len()),
             Some(1)
@@ -1770,9 +1437,6 @@ mod tests {
 
     #[test]
     fn embed_tiled_saturates_the_tile_grid_multiplication() {
-        // A tile size whose second grid product leaves the u32 range: the grid
-        // walk must saturate instead of overflowing (debug panic) or wrapping
-        // back into a regressed origin (non-terminating release scan).
         let tile_size = 2_200_000_000u32;
         let width = tile_size;
         let height = 2_300_000_000u32;
@@ -1946,6 +1610,117 @@ mod tests {
     }
 
     #[test]
+    fn tiled_many_full_tiles_match_single_tile_embed_and_roundtrip() {
+        let tile_size = 64u32;
+        let width = tile_size * 5 + 8;
+        let height = tile_size * 4 + 8;
+        let payload = b"many full tiles";
+        let img = uniform_image(width, height, 0x7F);
+        let mut inplace = img.clone();
+        let report = embed_lsb_tiled_in_place(&mut inplace, payload, 42, tile_size);
+        let full_tiles = 5 * 4;
+
+        assert!(report.embedded);
+        assert_eq!(
+            report.required_capacity,
+            payload.len() * 8 * STEGO_SPREAD_FACTOR * full_tiles
+        );
+        assert_eq!(
+            report.available_capacity,
+            lsb_available_slots(tile_size, tile_size).unwrap() * full_tiles
+        );
+
+        for tile_y in 0..4u32 {
+            for tile_x in 0..5u32 {
+                let x0 = tile_x * tile_size;
+                let y0 = tile_y * tile_size;
+                let seed = tile_seed(42, tile_x, tile_y)
+                    .wrapping_mul(crate::constants::STEGO_OFFSET_SEED_1);
+                let actual = crop_rgba(&inplace, x0, y0, tile_size, tile_size);
+                let mut expected = uniform_image(tile_size, tile_size, 0x7F);
+                assert!(embed_lsb_v2_in_place(&mut expected, payload, seed, 1).embedded);
+                assert_eq!(
+                    actual, expected,
+                    "tile ({tile_x},{tile_y}) must match single-tile embed bytes"
+                );
+
+                let recovered = extract_lsb_v2(&actual, payload.len() * 8, seed, 1)
+                    .expect("every full tile must carry the payload");
+                assert_eq!(recovered, payload);
+            }
+        }
+
+        let full_w = 5 * tile_size;
+        let full_h = 4 * tile_size;
+        for y in 0..height {
+            for x in 0..width {
+                if x < full_w && y < full_h {
+                    continue;
+                }
+                assert_eq!(
+                    channel_value(&inplace, x, y, 0),
+                    0x7F,
+                    "partial edge pixels must remain untouched"
+                );
+            }
+        }
+    }
+
+    struct FailingCarrier {
+        width: u32,
+        height: u32,
+        fail_at: usize,
+        writes: usize,
+    }
+
+    impl PixelCarrier for FailingCarrier {
+        fn carrier_width(&self) -> u32 {
+            self.width
+        }
+
+        fn carrier_height(&self) -> u32 {
+            self.height
+        }
+
+        fn read_channel(&self, _x: u32, _y: u32, _channel: usize) -> Option<u8> {
+            Some(0)
+        }
+    }
+
+    impl PixelCarrierMut for FailingCarrier {
+        fn write_channel_bit(&mut self, _x: u32, _y: u32, _channel: usize, _bit: u8) -> Option<()> {
+            if self.writes == self.fail_at {
+                return None;
+            }
+            self.writes += 1;
+            Some(())
+        }
+    }
+
+    #[test]
+    fn tiled_mid_run_failure_reports_prefix_tile_capacities() {
+        let tile_size = 64u32;
+        let payload = b"x";
+        let tile_required = payload.len() * 8 * STEGO_SPREAD_FACTOR;
+        let tile_available = lsb_available_slots(tile_size, tile_size).unwrap();
+        let mut carrier = FailingCarrier {
+            width: tile_size * 3,
+            height: tile_size,
+            fail_at: tile_required,
+            writes: 0,
+        };
+
+        let report = embed_tiled_carrier(&mut carrier, payload, 42, tile_size);
+
+        assert!(!report.embedded);
+        assert_eq!(report.payload_bytes, payload.len());
+        assert_eq!(report.required_capacity, tile_required * 2);
+        assert_eq!(report.available_capacity, tile_available * 2);
+        assert_eq!(report.actual_redundancy, TILED_REDUNDANCY);
+        assert_eq!(carrier.writes, tile_required);
+    }
+
+    #[test]
     fn tiled_in_place_leaves_carrier_unchanged_on_insufficient_capacity() {
         let payload = vec![0xA5; 36];
         let tiny = uniform_image(40, 40, 0x7F);
@@ -1960,6 +1735,65 @@ mod tests {
         let skipped = embed_lsb_tiled_in_place(&mut intact, &oversized, 42, 64);
         assert!(!skipped.embedded);
         assert_eq!(intact, img);
+    }
+
+    #[test]
+    fn tiled_in_place_scales_capacity_by_full_tile_count_when_tiles_are_too_small() {
+        let img = uniform_image(4, 4, 0x7F);
+        let mut inplace = img.clone();
+        let report = embed_lsb_tiled_in_place(&mut inplace, b"x", 42, 1);
+        assert!(!report.embedded);
+        assert_eq!(inplace, img);
+        assert_eq!(report.payload_bytes, 1);
+        assert_eq!(report.required_capacity, 8 * STEGO_SPREAD_FACTOR * 16);
+        assert_eq!(
+            report.available_capacity,
+            lsb_available_slots(1, 1).unwrap() * 16
+        );
+        assert_eq!(report.actual_redundancy, TILED_REDUNDANCY);
+    }
+
+    #[test]
+    fn tiled_in_place_reports_zero_required_capacity_for_empty_payload() {
+        let img = uniform_image(4, 4, 0x7F);
+        let mut inplace = img.clone();
+        let report = embed_lsb_tiled_in_place(&mut inplace, &[], 42, 1);
+        assert!(!report.embedded);
+        assert_eq!(inplace, img);
+        assert_eq!(report.required_capacity, 0);
+        assert_eq!(
+            report.available_capacity,
+            lsb_available_slots(1, 1).unwrap() * 16
+        );
+    }
+
+    #[test]
+    fn tiled_in_place_rejects_overflowing_tile_slot_count() {
+        let tile_size = u32::MAX;
+        assert!(lsb_available_slots(tile_size, tile_size).is_none());
+
+        let mut carrier = RecordingCarrier::new(tile_size, tile_size);
+        let report = embed_tiled_carrier(&mut carrier, b"x", 42, tile_size);
+        assert!(!report.embedded);
+        assert!(carrier.writes.is_empty());
+        assert_eq!(report.payload_bytes, 1);
+        assert_eq!(report.required_capacity, usize::MAX);
+        assert_eq!(report.available_capacity, 0);
+        assert_eq!(report.actual_redundancy, TILED_REDUNDANCY);
+    }
+
+    #[test]
+    fn tiled_embed_walks_saturating_grid_origins_when_capacity_allows() {
+        let tile_size = 1_500_000_000u32;
+        let height = u32::MAX;
+        assert!(tile_size as u64 * 3 > u64::from(u32::MAX));
+        let tile_available = lsb_available_slots(tile_size, tile_size).unwrap();
+        assert!(tile_available.checked_next_power_of_two().is_some());
+
+        let mut carrier = RecordingCarrier::new(tile_size, height);
+        let report = embed_tiled_carrier(&mut carrier, &[0xA5; 8], 42, tile_size);
+        assert!(report.embedded);
+        assert!(!carrier.writes.is_empty());
     }
 
     #[test]

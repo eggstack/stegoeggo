@@ -48,10 +48,8 @@ test('truncated input is categorised as encode/decode', async () => {
 })
 
 test('insufficient capacity carries required and available', () => {
-  // The canonical best-effort hidden-marker policy degrades instead of failing
-  // on a small carrier, so the public API cannot currently produce this
-  // variant. The binding-side projection is therefore exercised directly; the
-  // canonical Rust variant mapping is covered by the binding's own unit tests.
+  // The canonical best-effort policy degrades instead of failing, so exercise
+  // the binding-side projection directly; Rust unit tests cover the mapping.
   const error = toPublicError({
     code: ErrorCode.InsufficientCapacity,
     message: 'Insufficient capacity: need 4096 carrier units, have 12',
@@ -128,10 +126,8 @@ test('metadata resource-limit carries resource, kind, size, and limit', async ()
 })
 
 test('carrier resource-limit carries resource without invented fields', () => {
-  // The carrier-level Rust variant reports only a free-form message, so the
-  // public API cannot currently produce it. The binding-side projection is
-  // therefore exercised directly; the canonical Rust variant mapping is
-  // covered by the binding's own unit tests.
+  // The carrier-level Rust variant reports only a free-form message, so exercise
+  // the binding-side projection directly; Rust unit tests cover the mapping.
   const error = toPublicError({
     code: ErrorCode.ResourceLimit,
     message: 'Carrier resource limit exceeded: carrier dimensions overflow',

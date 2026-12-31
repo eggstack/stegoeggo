@@ -1,13 +1,11 @@
 #!/bin/sh
-# Rust<->C parity: C protects and Rust verifies, then Rust protects and C verifies.
-#
+# Rust<->C parity: C protects/Rust verifies, and Rust protects/C verifies.
 # Usage: bindings/c/scripts/parity.sh [fixture-png]
-# Requires: Rust toolchain, a C11 compiler, the stegoeggo CLI.
 
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-CRATE_DIR="$ROOT/bindings/c"
+. "$ROOT/bindings/c/scripts/build-env.sh"
 WORK="${TMPDIR:-/tmp}/stegoeggo-c-parity"
 mkdir -p "$WORK"
 
@@ -17,20 +15,8 @@ if [ ! -f "$FIXTURE" ]; then
   exit 2
 fi
 
-# Match the cdylib target to the local C compiler (see run-c-tests.sh).
-CARGO_TARGET=""
-LIB_SUB="release"
-case "$(cc -dumpmachine 2>/dev/null || echo native)" in
-  x86_64-apple-darwin*) CARGO_TARGET="--target x86_64-apple-darwin"; LIB_SUB="x86_64-apple-darwin/release" ;;
-esac
-case "$(uname -s)" in
-  Darwin) LIB_NAME="libstegoeggo_c.dylib" ;;
-  *) LIB_NAME="libstegoeggo_c.so" ;;
-esac
-
-cargo build --manifest-path "$CRATE_DIR/Cargo.toml" --locked --release $CARGO_TARGET
-cargo build -p stegoeggo-cli --locked
-LIB="$CRATE_DIR/target/$LIB_SUB/$LIB_NAME"
+build_cdylib
+cargo build --manifest-path "$ROOT/Cargo.toml" -p stegoeggo-cli --locked
 CLI="$ROOT/target/debug/stegoeggo"
 
 cc -std=c11 -Wall -Wextra -Werror "$CRATE_DIR/tests/c_parity_protect.c" \
@@ -48,7 +34,6 @@ esac
 SEED=424242
 TS="2026-01-01T00:00:00Z"
 
-# Direction 1: C protects, Rust verifies.
 "$WORK/c_parity_protect" "$FIXTURE" "$WORK/c_protected.png" "$SEED" "$TS"
 "$WORK/c_parity_protect" "$FIXTURE" "$WORK/c_protected_again.png" "$SEED" "$TS"
 if cmp -s "$WORK/c_protected.png" "$WORK/c_protected_again.png"; then
@@ -70,7 +55,6 @@ else
   exit 1
 fi
 
-# Direction 2: Rust protects, C verifies.
 "$CLI" protect --rights-policy prohibited-ai-ml-training --preset legal-notice-with-stego \
   --seed "$SEED" -o "$WORK/rust_protected.png" "$FIXTURE" >/dev/null 2>&1
 if "$WORK/c_parity_verify" "$WORK/rust_protected.png" | grep -q "status=0"; then

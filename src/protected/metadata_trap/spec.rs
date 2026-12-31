@@ -1,6 +1,8 @@
+#[cfg(test)]
+use crate::types::ProtectionLevel;
 use crate::types::{
-    DmiValue, HiddenMarkerMode, ImageOutputFormat, MetadataUpdatePolicy, ProtectionContext,
-    ProtectionLevel, ResolvedProtectionPlan, RightsNotice, DEFAULT_OUTPUT_FORMAT,
+    DmiValue, HiddenMarkerMode, ImageOutputFormat, MetadataUpdatePolicy, ResolvedProtectionPlan,
+    RightsNotice,
 };
 
 pub(super) struct StructuredComParams {
@@ -10,6 +12,7 @@ pub(super) struct StructuredComParams {
 }
 
 impl StructuredComParams {
+    #[cfg(test)]
     pub(super) fn from_legacy(level: Option<ProtectionLevel>, seed: u64, intensity: f32) -> Self {
         Self {
             level_byte: level.map(|l| l.to_byte()).unwrap_or(2),
@@ -68,43 +71,6 @@ impl super::RightsMetadataProtector {
             policy: plan.processing().metadata_update_policy,
             limits: plan.resource_limits().clone(),
             structured: StructuredComParams::for_plan(plan.seed(), plan.intensity()),
-        })
-    }
-
-    pub(super) fn spec_from_legacy(
-        &self,
-        ctx: &ProtectionContext,
-        img_bytes: &[u8],
-    ) -> Option<MetadataWriteSpec> {
-        let should_inject =
-            Self::should_inject_metadata(ctx.inject_metadata(), ctx.protection_level());
-        let notice = ctx.normalize_rights_notice();
-        let metadata = self.generate_rights_metadata_from_notice(
-            &notice,
-            should_inject,
-            ctx.inject_legal_claims(),
-        );
-        if metadata.is_empty() {
-            return None;
-        }
-        let format = ctx
-            .output_format()
-            .or(ctx.input_format())
-            .unwrap_or_else(|| {
-                ImageOutputFormat::from_magic_bytes(img_bytes).unwrap_or(DEFAULT_OUTPUT_FORMAT)
-            });
-        Some(MetadataWriteSpec {
-            metadata,
-            effective_dmi: notice.dmi(),
-            notice,
-            format,
-            policy: ctx.metadata_update_policy(),
-            limits: ctx.resource_limits(),
-            structured: StructuredComParams::from_legacy(
-                ctx.protection_level(),
-                ctx.seed(),
-                ctx.intensity(),
-            ),
         })
     }
 }

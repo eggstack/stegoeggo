@@ -262,9 +262,6 @@ mod resolve_request_validation {
 
     #[test]
     fn timestamp_override_survives_without_any_legal_metadata() {
-        // `rights_metadata()` builds a request with no `LegalMetadata` at all.
-        // An explicit timestamp is still the caller's reproducibility contract
-        // and must reach the effective notice regardless of what else is set.
         let request = ProtectionRequest::metadata_only(RightsNotice::new(), RightsPolicy::Allowed)
             .with_timestamp_override("2025-02-02T00:00:00Z");
         assert!(request.legal_metadata().is_none());
@@ -395,8 +392,6 @@ mod resolve_request_validation {
     fn seed_randomly_generated_when_not_set() {
         let request = ProtectionRequest::metadata_only(simple_notice(), RightsPolicy::Allowed);
         let plan = resolve_request(&request, ImageOutputFormat::Png).unwrap();
-        // Seed should be non-zero (extremely unlikely to be 0 from random)
-        // We just verify it resolves without error
         let _ = plan.seed();
     }
 
@@ -619,7 +614,6 @@ mod byte_preservation_tests {
         let request = ProtectionRequest::metadata_only(simple_notice(), RightsPolicy::Allowed);
         let output = process_request_bytes(&png_bytes, &request).unwrap();
 
-        // Extract IDAT data from original
         let original_idat = extract_png_idat(&png_bytes);
         let output_idat = extract_png_idat(&output);
 
@@ -637,7 +631,6 @@ mod byte_preservation_tests {
         let request = ProtectionRequest::metadata_only(simple_notice(), RightsPolicy::Allowed);
         let output = process_request_bytes(&jpeg_bytes, &request).unwrap();
 
-        // Extract the entropy-coded scan from original and output
         let original_scan = extract_jpeg_entropy_scan(&jpeg_bytes);
         let output_scan = extract_jpeg_entropy_scan(&output);
 
@@ -797,8 +790,6 @@ mod compatibility_parity_tests {
 
     #[test]
     fn light_embeds_seed_marker_observable_in_pixels() {
-        // Plan 065: Light is now SeedOnly. The fixed-position LSB seed marker
-        // is observable in the first 64 RGB channels of the encoded image.
         let img = create_test_image(16, 16);
         let png_bytes = image_to_png_bytes(&img);
 
@@ -841,9 +832,6 @@ mod compatibility_parity_tests {
         let old_img = image::load_from_memory(&old_output).unwrap();
         let new_img = image::load_from_memory(&new_output).unwrap();
 
-        // With v3 payloads, the two API paths may produce different pixel data
-        // because the request path resolves different DMI/channels settings.
-        // Verify both produce valid, non-identical-to-original output.
         assert_ne!(
             old_img.to_rgb8().as_raw(),
             image::load_from_memory(&png_bytes)

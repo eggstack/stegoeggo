@@ -1,9 +1,4 @@
 /// Generic carrier API example: embed and extract arbitrary bytes.
-///
-/// Demonstrates raw, in-place, framed, and tiled round-trips for both LSB
-/// (pixel-domain) and JPEG (DCT-domain) carriers using `stegoeggo_stego`
-/// directly. The `stegoeggo::stego` facade re-exports the same surface for
-/// callers already depending on the application crate.
 use image::{ImageBuffer, Rgb, RgbaImage};
 use stegoeggo_stego::{
     jpeg::{self, JpegConfig},
@@ -17,7 +12,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let secret = b"hello from stegoeggo generic carrier API";
     let seed: u64 = 42;
 
-    // --- LSB (pixel-domain) raw round-trip ---
     let img = make_lsb_image(128, 128);
 
     let config = LsbConfig::new(seed);
@@ -36,7 +30,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let recovered = lsb::extract(&report.output, secret.len(), &config)?;
     println!("LSB extracted: {:?}", String::from_utf8_lossy(&recovered));
 
-    // --- LSB in-place round-trip (no full-image clone) ---
     let mut img_in_place = make_lsb_image(128, 128);
     let in_place_report = lsb::embed_in_place(&mut img_in_place, secret, &config)?;
     println!(
@@ -50,7 +43,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         String::from_utf8_lossy(&recovered_in_place)
     );
 
-    // --- LSB config from untrusted runtime value ---
     let runtime_redundancy: usize = 3;
     let trusted_config =
         LsbConfig::from_redundancy(seed, Redundancy::from_usize(runtime_redundancy)?);
@@ -59,7 +51,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         trusted_config.redundancy()
     );
 
-    // --- Borrowed packed RGB buffer (no RgbaImage conversion) ---
     let mut rgb_bytes = vec![0x7Fu8; 128 * 128 * 3];
     let mut rgb_view = PixelViewMut::new(&mut rgb_bytes, 128, 128, PixelLayout::Rgb8, 128 * 3)?;
     let view_report = rgb_view.embed_framed(secret, &trusted_config)?;
@@ -70,7 +61,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         String::from_utf8_lossy(&view_recovered)
     );
 
-    // --- JPEG (DCT-domain) raw round-trip ---
     let jpeg_bytes = make_test_jpeg(128, 128);
     let jpeg_config = JpegConfig::new(seed).with_redundancy(2);
 
@@ -96,7 +86,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // --- Framed LSB round-trip (no caller-known length needed) ---
     let img2 = make_lsb_image(128, 128);
     let lsb_config = LsbConfig::new(seed);
     let report = lsb::embed_framed(&img2, secret, &lsb_config)?;
@@ -107,7 +96,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         String::from_utf8_lossy(&recovered)
     );
 
-    // --- Framed JPEG round-trip (no caller-known length or redundancy needed) ---
     let jpeg_framed = make_test_jpeg(128, 128);
     let jpeg_framed_config = JpegConfig::new(seed).with_redundancy(3);
     if jpeg::probe_support(&jpeg_framed)? == jpeg::JpegSupport::Supported {
@@ -118,7 +106,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             String::from_utf8_lossy(&recovered)
         );
 
-        // --- Strict JPEG embed plus prepared repeated reads ---
         match jpeg::embed_strict(&jpeg_framed, secret, &jpeg_framed_config) {
             Ok(strict) => {
                 println!(
@@ -151,7 +138,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // --- Tiled LSB round-trips (crop-oriented, bounded recovery) ---
     let tile = TileConfig::try_new(seed, 64)?;
     let tiled_img = make_lsb_image(128, 128);
     let tiled_report = lsb::embed_tiled(&tiled_img, secret, &tile)?;
@@ -172,7 +158,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         String::from_utf8_lossy(&framed_recovered)
     );
 
-    // --- Bounded parsing for network-facing inputs (same bytes as defaults) ---
     let limits = CarrierLimits::builder()
         .max_input_bytes(10 * 1024 * 1024)
         .build();
@@ -189,8 +174,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tiled_report.embedded, tiled_report.actual_redundancy
     );
 
-    // --- Tiled JPEG round-trip (textured fixture: smooth gradients lack
-    // per-tile non-zero AC capacity) ---
     let jpeg_tiled_bytes = make_textured_jpeg(256, 256);
     if jpeg::probe_support(&jpeg_tiled_bytes)? == jpeg::JpegSupport::Supported {
         let report = jpeg::embed_tiled_framed(&jpeg_tiled_bytes, secret, &tile)?;

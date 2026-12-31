@@ -10,13 +10,26 @@ description: Use when writing, modifying, or reviewing Rust code in the stegoegg
 - Run `./scripts/check.sh` before committing (runs fmt, clippy, no-default-features check, tests)
 
 ## Code Style
-- No comments in code unless explicitly asked by user
+- Comment style is minimal and non-append-only; see [Comment Style](#comment-style)
 - `#[must_use]` on all builder methods
 - `pub(crate)` for internal modules (`protected`, `util`, `webp_container`, `container_walk`, `xmp`, `pipeline`)
 - `LazyLock` for static singletons (e.g., `DEFAULT_PIPELINE`)
 - `Arc<ProtectionConfig>` for shared heavy config fields
 - Private fields with getter methods on public types
 - `#![forbid(unsafe_code)]` throughout the library crate and `stegoeggo-stego`
+
+## Comment Style
+
+House style is minimal, why-only comments. `scripts/check-comment-style.sh` enforces this and runs in `./scripts/check.sh`.
+
+- **Public API docs**: one concise sentence per item; expand only for a non-obvious invariant, error contract, or safety requirement. The library crate uses `#![warn(missing_docs)]` and the Node binding uses `#![deny(missing_docs)]`, so every public item keeps a short doc line. Avoid multi-section essays, duplicated examples, release history, and repeated contracts.
+- **Module docs**: keep crate/module `//!` headers short (guard limit: 16 consecutive doc lines). Put deep explanations in `architecture/` or `docs/` instead.
+- **Internal code**: default to no comments. Add a comment only for a non-derivable "why": an invariant, external constraint, or one-line protocol/RFC link. Never narrate line by line or comment before every branch/struct field.
+- **Format**: `//` for one or two short lines; doc comments only where rustdoc/missing_docs needs them. Inline standalone comment blocks are capped at 3 consecutive lines by the guard.
+- **No planning artifacts** in code comments: no `Plan NNN`, `Phase`, `Release N`, `M0xx`, `plans/`, `ADR-NNNN`, review findings, work packages, or closure references. Link stable docs/RFCs briefly instead.
+- **No section banners/dividers** (`// ====`, `// ──`) and no `TODO`/`FIXME`/`XXX` markers as durable planning notes.
+- **Tests**: prefer descriptive names over comments; keep only a one-line reason for a non-obvious regression fixture.
+- **Replace, don't append**: when code changes, delete or rewrite stale comments. A comment must describe current behavior, never history.
 
 ## Canonical API (Release 4+)
 

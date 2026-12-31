@@ -1,12 +1,3 @@
-//! Direct third-party consumer fixture for the optional `webp` feature.
-//!
-//! Compiles only with `webp` enabled and covers the still-lossless
-//! byte-carrier facade end to end: RGB/RGBA round trips, alpha
-//! preservation, raw/framed/tiled extraction, insufficient capacity,
-//! lossy/animated rejection, malformed-container handling, limit
-//! exhaustion, VP8L output shape, extended-container acceptance, and the
-//! documented metadata-drop contract.
-
 #![cfg(feature = "webp")]
 
 use std::io::Cursor;

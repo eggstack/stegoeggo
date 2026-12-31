@@ -1,15 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// IPTC Photo Metadata Standard 2023.1 - DMI (Data Mining) tags for AI exclusion.
-/// These tags communicate whether content may be used for AI/ML training.
-///
-/// When injected into XMP metadata, the canonical PLUS controlled-vocabulary URI
-/// is emitted as the `plus:DataMining` property value (e.g.
-/// `http://ns.useplus.org/ldf/vocab/DMI-PROHIBITED-AIMLTRAINING`).
-/// `Unspecified` emits no `plus:DataMining` property.
-///
-/// Legacy `tdm:reserve_tdm` properties are parsed for backward compatibility
-/// but are not emitted in current output.
+/// IPTC Data Mining tag values; `Unspecified` emits no `plus:DataMining` property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[non_exhaustive]
 pub enum DmiValue {
@@ -48,12 +39,6 @@ impl DmiValue {
     }
 
     /// Returns the IPTC XMP property name for this DMI value.
-    ///
-    /// Note: The IPTC Photo Metadata Standard defines only two property names:
-    /// `Iptc4xmpExt:DMI-Allowed` and `Iptc4xmpExt:DMI-Prohibited`.
-    /// The specific prohibition granularity (`ProhibitedAiMlTraining`,
-    /// `ProhibitedGenAiMlTraining`, etc.) is conveyed via the *value* of the
-    /// property (returned by `as_str()`), not the property name itself.
     pub fn to_iptc_property(&self) -> &'static str {
         match self {
             DmiValue::Unspecified => "Iptc4xmpExt:DMI",
@@ -66,10 +51,7 @@ impl DmiValue {
         }
     }
 
-    /// Returns the canonical PLUS controlled-vocabulary key identifier for this DMI value.
-    ///
-    /// This is the bare key portion (e.g. `"DMI-ALLOWED"`) used internally and in
-    /// legacy IPTC properties. For the full XMP-ready URI, use [`plus_vocab_uri`](Self::plus_vocab_uri).
+    /// Returns the bare PLUS controlled-vocabulary key for this DMI value.
     #[must_use]
     pub fn plus_vocab_key(self) -> &'static str {
         match self {
@@ -85,11 +67,7 @@ impl DmiValue {
         }
     }
 
-    /// Returns the full canonical PLUS controlled-vocabulary URI for this DMI value,
-    /// suitable for use as the `plus:DataMining` XMP attribute value.
-    ///
-    /// Returns `None` for `Unspecified` — no `plus:DataMining` property should be
-    /// emitted for an unspecified policy.
+    /// Returns the full PLUS URI for this DMI value, or `None` for `Unspecified`.
     #[must_use]
     pub fn plus_vocab_uri(self) -> Option<&'static str> {
         match self {
@@ -112,11 +90,6 @@ impl DmiValue {
     }
 
     /// Parse a full canonical PLUS vocabulary URI into a `DmiValue`.
-    ///
-    /// Only accepts URIs beginning with [`PLUS_VOCAB_PREFIX`] followed by a
-    /// recognized bare key. Rejects empty suffixes, embedded slashes, query
-    /// strings, fragments, whitespace, and unknown keys. Does not accept
-    /// bare keys or URIs from other origins.
     #[must_use]
     pub fn from_plus_vocab_uri(value: &str) -> Option<Self> {
         let key = value.strip_prefix(PLUS_VOCAB_PREFIX)?;
@@ -132,10 +105,6 @@ impl DmiValue {
     }
 
     /// Parse a bare PLUS vocabulary key into a `DmiValue`.
-    ///
-    /// Accepts only bare keys (e.g. `"DMI-ALLOWED"`). Rejects values
-    /// containing `/`, `:`, `?`, `#`, or leading/trailing whitespace.
-    /// Returns `None` for unknown or malformed values.
     #[must_use]
     pub fn from_plus_vocab_key(key: &str) -> Option<Self> {
         if key.contains('/') || key.contains(':') || key.contains('?') || key.contains('#') {
@@ -169,7 +138,4 @@ pub const PLUS_NAMESPACE: &str = "http://ns.useplus.org/ldf/xmp/1.0/";
 /// PLUS Data Mining property name (without prefix).
 pub const PLUS_DATA_MINING_PROPERTY: &str = "plus:DataMining";
 /// PLUS controlled-vocabulary URI prefix for Data Mining values.
-///
-/// Full canonical URIs have the form `{PLUS_VOCAB_PREFIX}{key}`, e.g.
-/// `http://ns.useplus.org/ldf/vocab/DMI-ALLOWED`.
 pub const PLUS_VOCAB_PREFIX: &str = "http://ns.useplus.org/ldf/vocab/";

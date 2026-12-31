@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# check_fuzz_sync.sh — Verify fuzz targets in Cargo.toml match fuzz.yml workflow
-#
-# Exit codes:
-#   0 — Targets synchronized
-#   1 — Mismatch detected
+# Verify fuzz targets in Cargo.toml match fuzz.yml.
 
 set -euo pipefail
 
@@ -20,11 +16,8 @@ if [ ! -f "$FUZZ_YML" ]; then
     exit 1
 fi
 
-# Extract [[bin]] name values from fuzz/Cargo.toml
-# Skip the first match (package name) and extract only bin targets
 cargo_targets=$(awk -F'"' '/^\[\[bin\]\]/{found=1; next} found && /^name = /{print $2; found=0}' "$CARGO_TOML" | sort)
 
-# Extract target names from the workflow_dispatch target options.
 workflow_targets=$(awk '
     /^      target:$/ { in_target = 1; next }
     in_target && /^      seconds:/ { in_target = 0 }

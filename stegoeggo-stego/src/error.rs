@@ -1,52 +1,32 @@
 use std::fmt;
 
 /// Error type for generic steganographic carrier operations.
-///
-/// These errors are specific to the `stego` public API and cover
-/// configuration, capacity, input validation, and framing failures.
-/// They convert into the application crate's root error type via
-/// [`From`] for callers that use a unified error type.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum StegoError {
-    /// Invalid configuration (e.g., redundancy out of range, invalid tile
-    /// geometry, malformed pixel-view dimensions). Zero seeds are valid.
     InvalidConfig(String),
 
-    /// Insufficient carrier capacity for the requested payload.
     InsufficientCapacity {
-        /// Required capacity in carrier units (RGB slots for LSB, eligible
-        /// AC coefficients with `|coef| >= 2` for DCT payloads, hint-bit
-        /// positions for seed-hint operations).
+        /// Required capacity in carrier units (LSB slots, eligible AC coefficients, or hint positions).
         required: usize,
         /// Available capacity in the same units.
         available: usize,
     },
 
-    /// The input image/JPEG data is malformed or could not be decoded.
     MalformedInput(String),
 
-    /// The JPEG structure is not supported for DCT embedding.
     UnsupportedJpeg(JpegUnsupportedReason),
 
-    /// The WebP structure is not a still lossless image usable by the
-    /// optional `webp` byte-carrier facade.
     UnsupportedWebP(WebpUnsupportedReason),
 
-    /// No frame was found at the start of the extracted carrier data.
     FrameNotFound,
 
-    /// The frame header is malformed (bad magic, bad version, length exceeds
-    /// bounds).
     MalformedFrame(String),
 
-    /// Frame CRC32 checksum does not match the payload bytes.
     FrameChecksumMismatch,
 
-    /// A resource limit was exceeded during parsing or allocation.
     ResourceLimitExceeded(String),
 
-    /// The carrier returned no data (internal error or empty image).
     EmptyCarrier,
 }
 
@@ -54,25 +34,15 @@ pub enum StegoError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JpegUnsupportedReason {
-    /// Progressive JPEG encoding.
     Progressive,
-    /// Multiple scans in the JPEG stream.
     MultipleScans,
-    /// Arithmetic entropy coding (not Huffman).
     ArithmeticCoding,
-    /// Lossless coding process.
     LosslessCoding,
-    /// Unsupported precision (not 8-bit).
     UnsupportedPrecision,
-    /// Restart intervals present.
     RestartIntervals,
-    /// Unsupported color process or sampling factor.
     UnsupportedColorProcess,
-    /// Missing required Huffman tables.
     MissingTables,
-    /// Malformed JPEG header.
     MalformedHeader,
-    /// Trailing segments found after the scan data.
     TrailingSegmentsAfterScan,
 }
 

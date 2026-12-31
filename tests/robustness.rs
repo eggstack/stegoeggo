@@ -790,20 +790,10 @@ mod metadata_stripping_stego {
 }
 
 mod robust_stego_matrix {
-    //! Documents realistic survival expectations for each protection layer.
-    //! These tests serve as executable documentation of the threat model.
     use super::*;
 
     #[test]
     fn standard_jpeg_qtable_seed_survives_single_recompression_same_q() {
-        // DISCOVERED: a single JPEG re-compression at the SAME quality (Q=90)
-        // does NOT preserve the Q-table seed via the image crate's encoder.
-        // The image crate rebuilds standard Q-tables from scratch on each
-        // encode, so any LSB modifications to quantization values are lost.
-        // This is the same outcome as a different-quality recompression: the
-        // Q-table channel is single-encoding only. If the test ever flips to
-        // Some(seed), the image crate has been upgraded to a Q-table-stable
-        // encoder and the threat model improves.
         let img = create_test_image(64, 64);
         let seed = 12345u64;
         let ctx = ProtectionContext::new(0.7, seed).with_format(ImageOutputFormat::Jpeg);
@@ -826,15 +816,6 @@ mod robust_stego_matrix {
 
     #[test]
     fn standard_jpeg_metadata_survives_any_quality_recompression() {
-        // DISCOVERED: the image crate's JpegEncoder does not preserve COM/APP1
-        // segments on re-encode. A single re-encode (Q=85) already strips the
-        // X-Protection-Seed marker. This means the visible metadata channel
-        // is single-encoding only when going through the image crate; the
-        // steganographic channel is the only one that survives recompression
-        // (and even then only with LSB-preserving noise — see
-        // noise_injection::stego_survives_lsb_preserving_noise).
-        // If this test ever flips to Some(seed), the image crate has been
-        // upgraded to preserve APP/COM segments and the threat model improves.
         let img = create_test_image(64, 64);
         let seed = 99999u64;
         let ctx = ProtectionContext::new(0.5, seed).with_format(ImageOutputFormat::Jpeg);
@@ -902,11 +883,6 @@ mod tiled_crop {
                 .unwrap();
 
         let mut protected_img = image::load_from_memory(&protected_bytes).unwrap();
-        // 96×96 crop with 32px offset (half-tile, not on 64px tile boundary).
-        // The extractor scans origins at stride=32, so origin (32, 0) maps to
-        // original (64, 0) which is exactly tile (1, 0). This demonstrates
-        // recovery from a misaligned crop where the offset is a multiple of the
-        // stride but not the tile size.
         let cropped = protected_img.crop(32, 0, 96, 96);
         let cropped_bytes = image_to_png_bytes(&cropped);
 
@@ -938,11 +914,6 @@ mod tiled_crop {
         let cropped = protected_img.crop(10, 10, 80, 80);
         let cropped_jpeg = image_to_jpeg_bytes(&cropped, 90);
 
-        // JPEG recompression destroys LSBs — the image crate encoder
-        // rebuilds pixel values from DCT, losing embedded LSB bits. The
-        // tiled path cannot survive this. This test documents the
-        // limitation: crop + JPEG recompression is a lossy attack that
-        // defeats LSB-based tiled stego.
         let result = verify_image_bytes(&cropped_jpeg, &[]);
         assert_eq!(
             result,
@@ -1258,10 +1229,6 @@ mod tiled_crop_jpeg {
         let cropped = protected_img.crop(0, 0, 64, 64);
         let cropped_jpeg = image_to_jpeg_bytes(&cropped, 90);
 
-        // Pixel-space crop + JPEG re-encode rebuilds DCT coefficients from
-        // pixels, destroying the F5 stego. This test documents that tiled
-        // F5 does NOT survive crop + re-encode — only JPEG-level crops
-        // (without re-encode) are recoverable.
         let result = verify_image_bytes(&cropped_jpeg, &[]);
         assert_eq!(
             result,

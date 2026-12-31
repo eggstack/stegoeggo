@@ -1,17 +1,7 @@
-//! Independent v3 parser test fixture.
-//!
-//! This test constructs known v3 payloads using the public writer API and
-//! validates they parse correctly through the independent parser. It serves
-//! as a cross-check that writer and parser agree on the wire format.
-
 use stegoeggo::payload_v3::{
     parse_payload, AuthAlgorithm, ExtensionEntry, ParsedPayload, PayloadBuilder, PayloadFlags,
     ProtectionChannels, V3_CORE_SIZE, V3_MAGIC, V3_PAYLOAD_VERSION,
 };
-
-// ============================================================================
-// Known-answer vectors: minimal v3 payload
-// ============================================================================
 
 #[test]
 fn test_independent_minimal_v3_roundtrip() {
@@ -44,10 +34,6 @@ fn test_independent_minimal_v3_roundtrip() {
     }
 }
 
-// ============================================================================
-// Known-answer vectors: v3 with key ID
-// ============================================================================
-
 #[test]
 fn test_independent_v3_with_key_id() {
     let key_id = vec![0x42; 16];
@@ -77,10 +63,6 @@ fn test_independent_v3_with_key_id() {
         _ => panic!("Expected V3 payload"),
     }
 }
-
-// ============================================================================
-// Known-answer vectors: v3 with extensions
-// ============================================================================
 
 #[test]
 fn test_independent_v3_with_extensions() {
@@ -112,10 +94,6 @@ fn test_independent_v3_with_extensions() {
     }
 }
 
-// ============================================================================
-// Known-answer vectors: v3 with CRC32 auth
-// ============================================================================
-
 #[test]
 fn test_independent_v3_with_crc32() {
     let payload = PayloadBuilder::new()
@@ -136,10 +114,6 @@ fn test_independent_v3_with_crc32() {
         _ => panic!("Expected V3 payload"),
     }
 }
-
-// ============================================================================
-// Known-answer vectors: v3 with HMAC-SHA256 (128-bit tag)
-// ============================================================================
 
 #[test]
 fn test_independent_v3_with_hmac_128bit() {
@@ -170,10 +144,6 @@ fn test_independent_v3_with_hmac_128bit() {
     }
 }
 
-// ============================================================================
-// Known-answer vectors: v3 with tiled and progressive flags
-// ============================================================================
-
 #[test]
 fn test_independent_v3_flags_tiled_and_progressive() {
     let payload = PayloadBuilder::new()
@@ -193,10 +163,6 @@ fn test_independent_v3_flags_tiled_and_progressive() {
         _ => panic!("Expected V3 payload"),
     }
 }
-
-// ============================================================================
-// Known-answer vectors: full-featured v3 payload
-// ============================================================================
 
 #[test]
 fn test_independent_v3_full_featured() {
@@ -245,10 +211,6 @@ fn test_independent_v3_full_featured() {
     }
 }
 
-// ============================================================================
-// Negative tests: writer rejects invalid inputs
-// ============================================================================
-
 #[test]
 fn test_independent_v3_writer_rejects_mismatched_hmac_tag_length() {
     let result = PayloadBuilder::new()
@@ -278,10 +240,6 @@ fn test_independent_v3_writer_rejects_extension_too_large() {
         .build();
     assert!(result.is_err());
 }
-
-// ============================================================================
-// Cross-check: parse_payload dispatches correctly across versions
-// ============================================================================
 
 #[test]
 fn test_independent_version_dispatch_v1() {

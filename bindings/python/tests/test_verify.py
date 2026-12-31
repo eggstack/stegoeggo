@@ -56,6 +56,8 @@ def test_verify_unprotected_image_has_no_rights():
     report = stegoeggo.verify(data)
     assert isinstance(report, stegoeggo.VerificationReport)
     assert report.rights_found is False
+    assert report.rights_url is None
+    assert report.license_url is None
     assert report.status == stegoeggo.VerificationStatus.NotFound
     assert report.evidence_strength == stegoeggo.EvidenceStrength.NoNoticeFound
 
@@ -67,7 +69,29 @@ def test_verify_metadata_only_protected_image():
     assert report.rights_found is True
     assert report.copyright_holder == "Acme Corp"
     assert report.rights_url == "https://example.com/license"
+    assert report.license_url == "https://example.com/license"
     assert report.evidence_strength == stegoeggo.EvidenceStrength.MetadataNoticeOnly
+
+
+def test_verify_distinct_rights_and_license_urls():
+    notice = (
+        stegoeggo.RightsNotice()
+        .with_copyright_holder("Acme Corp")
+        .with_license_url("https://example.com/license")
+        .with_web_statement_of_rights("https://example.com/rights")
+    )
+    request = (
+        stegoeggo.ProtectionRequest.metadata_only(
+            notice, stegoeggo.RightsPolicy.ProhibitedAiMlTraining,
+        )
+        .with_output_format(stegoeggo.ImageOutputFormat.Png)
+        .with_seed(42)
+        .with_timestamp_override("2026-01-01T00:00:00Z")
+    )
+    protected = stegoeggo.protect(_fixture("canonical_independent.png"), request)
+    report = stegoeggo.verify(protected)
+    assert report.rights_url == "https://example.com/rights"
+    assert report.license_url == "https://example.com/license"
 
 
 def test_verify_stego_with_correct_mac_key():

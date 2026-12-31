@@ -1,44 +1,11 @@
-//! DCT-based Steganography
-//!
-//! Production-ready steganography for JPEG images using an F5-style DCT
-//! coefficient embedding variant.
-//! Features:
-//! - F5-style embedding with shrinkage handling
-//! - Configurable redundancy for robustness
-//! - Seed embedded in quantization tables when those tables are preserved
-//!
-//! Progressive, multi-scan, and restart-interval JPEGs are not supported
-//! carriers for DCT payload embedding; only the quantization-table seed
-//! hint may be stored in those inputs.
-//!
-//! ## Variant: No-zero-coefficient F5
-//!
-//! This implementation differs from the original F5 algorithm: it never creates zero
-//! coefficients. Standard F5 decrements coefficient values toward zero when the LSB
-//! doesn't match the target bit, which can create detectable shrinkage patterns (a
-//! histogram of zeros that is larger than expected). Instead, when |coef| == 1 and the
-//! LSB doesn't match, this implementation *increments* the absolute value (+1 -> +2,
-//! -1 -> -2) to flip the LSB without creating a zero. This trades slightly larger
-//! coefficient magnitude changes for reduced statistical detectability via shrinkage
-//! analysis. Position alignment between embed and extract is preserved because no
-//! coefficient is ever zeroed out.
-//!
-//! Only AC coefficients with `|coef| >= 2` after canonicalization are
-//! carriers. This is an F5-inspired StegoEggo variant, not an
-//! implementation of conventional F5, and no interoperability with other
-//! F5 implementations is claimed.
-
 use super::{JpegHeader, Result, TranscoderError};
 use std::collections::{HashMap, HashSet};
 
-/// Seed embedding magic (stored in quantization tables)
 const SEED_MAGIC: &[u8] = b"SEED";
 
-/// Seed-hint payload size in bits: 32 bits of `SEED` magic plus 64 seed bits.
 pub(crate) const SEED_HINT_BITS: usize = 96;
 
-/// DCT coefficient shuffling PRNG for F5 steganography.
-/// Changing this algorithm would break compatibility with existing steganographic data.
+/// DCT coefficient shuffling PRNG; changing it breaks compatibility with existing stego data.
 struct DctCoefficientRng(u64);
 
 impl DctCoefficientRng {
@@ -75,7 +42,6 @@ impl DctCoefficientRng {
     }
 }
 
-/// F5-style coefficient steganography
 pub struct DctStegoF5 {
     redundancy: usize,
 }
@@ -100,19 +66,7 @@ impl DctStegoF5 {
         }
     }
 
-    /// Embed seed in quantization tables when those tables are preserved.
-    ///
-    /// Embeds 12 bytes: 4 bytes magic + 8 bytes seed (u64).
-    ///
-    /// Positions where the quantization value is less than 2 are skipped:
-    /// setting the LSB of a value of 1 would change it to 0, and a position
-    /// holding 0 could flip to 1, both corrupting the Q-table.
-    ///
-    /// The write is transactional: eligible positions are counted before any
-    /// table is mutated, and fewer than [`SEED_HINT_BITS`] eligible positions
-    /// returns [`TranscoderError::InsufficientHintCapacity`] without mutating
-    /// the header. A successful return implies the paired extractor recovers
-    /// the seed from the mutated header.
+    /// Embed a 12-byte seed hint (magic + u64), skipping values < 2; short capacity returns [`TranscoderError::InsufficientHintCapacity`] without mutating, and success guarantees paired extraction.
     pub fn embed_seed_in_quantization_tables(
         &self,
         header: &mut JpegHeader,
@@ -158,11 +112,6 @@ impl DctStegoF5 {
         Ok(())
     }
 
-    /// Count eligible quantization-table hint positions.
-    ///
-    /// Uses exactly the positions [`extract_seed_from_quantization_tables`]
-    /// reads, in the same table order, so a successful embed is always
-    /// recoverable by the paired extractor.
     pub fn qtable_hint_capacity(&self, header: &JpegHeader) -> usize {
         let mut eligible = 0usize;
         for quant in header.quantization_tables.iter().take(2).flatten() {
@@ -175,14 +124,10 @@ impl DctStegoF5 {
         eligible
     }
 
-    /// Extract seed from quantization tables
     pub fn extract_seed_from_quantization_tables(&self, header: &JpegHeader) -> Option<u64> {
         let mut bits: Vec<u8> = Vec::new();
 
-        // Extract bits from quantization tables, skipping positions whose
-        // value is less than 2 exactly as embedding does (they carry no
-        // embedded bit). Read from both tables since we embed 96 bits
-        // across 2 tables
+        // Skip values < 2 as embedding does; the 96 hint bits span both tables.
         for quant in header.quantization_tables.iter().take(2).flatten() {
             for &val in quant.values.iter().take(64) {
                 if val < 2 {
@@ -192,12 +137,10 @@ impl DctStegoF5 {
             }
         }
 
-        // Need at least 96 bits (12 bytes)
         if bits.len() < 96 {
             return None;
         }
 
-        // Check SEED magic (32 bits = 4 bytes)
         let mut magic = [0u8; 4];
         for (k, byte_slot) in magic.iter_mut().enumerate() {
             for i in 0..8 {
@@ -212,7 +155,6 @@ impl DctStegoF5 {
             return None;
         }
 
-        // Extract seed (next 8 bytes = 64 bits)
         let mut seed_bytes = [0u8; 8];
         for (k, byte_slot) in seed_bytes.iter_mut().enumerate() {
             for i in 0..8 {
@@ -226,12 +168,7 @@ impl DctStegoF5 {
         Some(u64::from_le_bytes(seed_bytes))
     }
 
-    /// Canonicalize every AC coefficient into the encoder's representable
-    /// range before an embedding pass selects carriers.
-    ///
-    /// Idempotent, so tiled callers run it once up front instead of once per
-    /// tile. Carrier eligibility is unaffected: clamping never moves a
-    /// coefficient across the `|coef| >= 2` threshold.
+    /// Canonicalize AC coefficients idempotently into encoder range without crossing `|coef| >= 2`.
     pub fn canonicalize_ac_coefficients(&self, coefficients: &mut HashMap<u8, Vec<[i16; 64]>>) {
         for blocks in coefficients.values_mut() {
             for block in blocks.iter_mut() {
@@ -242,89 +179,77 @@ impl DctStegoF5 {
         }
     }
 
-    /// F5-style DCT embedding
-    ///
-    /// Algorithm:
-    /// 1. Skip DC coefficient (position 0)
-    /// 2. For each bit:
-    ///    - Find AC coefficients with magnitude >= 2
-    ///    - If LSB matches target, keep it
-    ///    - If LSB doesn't match, decrement absolute value (F5's shrinkage handling)
-    /// 3. Embed with configurable redundancy
-    pub fn embed_f5(
-        &self,
-        coefficients: &mut HashMap<u8, Vec<[i16; 64]>>,
-        payload: &[u8],
-        seed: u64,
-    ) -> Result<usize> {
-        if payload.is_empty() {
-            return Ok(0);
-        }
-
-        // Canonicalize all AC coefficients into the encoder's representable range
-        // before selecting carriers. This keeps the payload path aligned with the
-        // JPEG bytes that will actually be emitted.
-        for blocks in coefficients.values_mut() {
-            for block in blocks.iter_mut() {
-                for coef in block.iter_mut().skip(1) {
-                    *coef = Self::normalize_ac_coefficient(*coef);
-                }
-            }
-        }
-
-        // Convert payload to bits
+    fn payload_bits(payload: &[u8], redundancy: usize) -> (Vec<u8>, usize) {
         let mut bits: Vec<u8> = payload
             .iter()
             .flat_map(|&b| (0..8).map(move |i| (b >> i) & 1))
             .collect();
-
         let original_bit_count = bits.len();
-
-        // Add redundancy by repeating bits
-        if self.redundancy > 1 {
+        if redundancy > 1 {
             let full_bits = bits.clone();
-            for _ in 1..self.redundancy {
+            for _ in 1..redundancy {
                 bits.extend_from_slice(&full_bits);
             }
         }
+        (bits, original_bit_count)
+    }
 
-        // Collect AC positions with magnitude >= 2 in deterministic component/block order.
-        //
-        // The carrier set must stay stable after embedding. Because this variant
-        // never drops selected coefficients below magnitude 2, the carrier set
-        // remains stable after the one-step adjustment used here.
-        let mut positions: Vec<(u8, usize, usize)> = Vec::new();
-        for (comp_id, blocks) in coefficients.iter() {
-            for (block_idx, block) in blocks.iter().enumerate() {
-                for (pos, &coef) in block.iter().enumerate().skip(1) {
-                    if coef.abs() >= 2 {
-                        positions.push((*comp_id, block_idx, pos));
-                    }
-                }
-            }
-        }
-
-        positions.sort();
-
-        // Shuffle positions using seeded PRNG for pseudo-random ordering
+    fn shuffle_positions(positions: &mut [(u8, usize, usize)], seed: u64) {
         let mut rng = DctCoefficientRng::new(seed);
         for i in (1..positions.len()).rev() {
             let j = rng.gen_range(i + 1);
             positions.swap(i, j);
         }
+    }
+
+    fn sorted_positions<'a>(
+        blocks: impl IntoIterator<Item = (u8, usize, &'a [i16; 64])>,
+    ) -> Vec<(u8, usize, usize)> {
+        let mut positions = Vec::new();
+        for (comp_id, block_idx, block) in blocks {
+            for (pos, &coef) in block.iter().enumerate().skip(1) {
+                if coef.abs() >= 2 {
+                    positions.push((comp_id, block_idx, pos));
+                }
+            }
+        }
+        positions.sort();
+        positions
+    }
+
+    fn positions_in_blocks(
+        coefficients: &HashMap<u8, Vec<[i16; 64]>>,
+        tile_blocks: &HashSet<(u8, usize)>,
+    ) -> Vec<(u8, usize, usize)> {
+        Self::sorted_positions(tile_blocks.iter().filter_map(|&(comp_id, block_idx)| {
+            let block = coefficients.get(&comp_id)?.get(block_idx)?;
+            Some((comp_id, block_idx, block))
+        }))
+    }
+
+    fn embed_at_positions(
+        &self,
+        coefficients: &mut HashMap<u8, Vec<[i16; 64]>>,
+        payload: &[u8],
+        seed: u64,
+        mut positions: Vec<(u8, usize, usize)>,
+        tile: bool,
+    ) -> Result<usize> {
+        let (bits, original_bit_count) = Self::payload_bits(payload, self.redundancy);
+        Self::shuffle_positions(&mut positions, seed);
 
         if bits.len() > positions.len() {
+            let prefix = if tile {
+                "Insufficient capacity in tile"
+            } else {
+                "Insufficient capacity"
+            };
             return Err(TranscoderError::EmbeddingFailed(format!(
-                "Insufficient capacity: need {} bits, have {} AC coefficients",
+                "{prefix}: need {} bits, have {} AC coefficients",
                 bits.len(),
                 positions.len()
             )));
         }
-
-        // Embed bits using F5-style value decrementing.
-        // Each selected AC coefficient in shuffled order consumes exactly one bit.
-        // - LSB mismatch: decrement/increment toward zero, but never below |2|
-        // - LSB already matches: no-op (position still consumed, bit counted)
 
         let mut bit_idx = 0usize;
 
@@ -361,12 +286,10 @@ impl DctStegoF5 {
             let current_lsb = (current & 1) as u8;
 
             if current_lsb == target_bit {
-                // Bit already matches, consume it
                 bit_idx += 1;
                 continue;
             }
 
-            // LSB doesn't match — flip it without creating zero.
             if current.abs() <= 2 {
                 block[pos] = if current > 0 { 3 } else { -3 };
             } else if current > 0 {
@@ -378,8 +301,13 @@ impl DctStegoF5 {
         }
 
         if bit_idx < bits.len() {
+            let prefix = if tile {
+                "Insufficient capacity in tile"
+            } else {
+                "Insufficient capacity"
+            };
             return Err(TranscoderError::EmbeddingFailed(format!(
-                "Insufficient capacity: {} bits remain unembedded",
+                "{prefix}: {} bits remain unembedded",
                 bits.len() - bit_idx
             )));
         }
@@ -387,79 +315,7 @@ impl DctStegoF5 {
         Ok(original_bit_count)
     }
 
-    /// Sorted eligible AC positions for a whole coefficient set.
-    ///
-    /// Callers that attempt the same coefficients with more than one
-    /// redundancy build this once instead of rescanning and resorting per
-    /// attempt.
-    pub fn carrier_positions(
-        coefficients: &HashMap<u8, Vec<[i16; 64]>>,
-    ) -> Vec<(u8, usize, usize)> {
-        let mut positions: Vec<(u8, usize, usize)> = Vec::new();
-        for (comp_id, blocks) in coefficients.iter() {
-            for (block_idx, block) in blocks.iter().enumerate() {
-                for (pos, &coef) in block.iter().enumerate().skip(1) {
-                    if coef.abs() >= 2 {
-                        positions.push((*comp_id, block_idx, pos));
-                    }
-                }
-            }
-        }
-        positions.sort();
-        positions
-    }
-
-    /// Shuffled copy of a sorted position list.
-    ///
-    /// Each attempt reshuffles its own copy, so a reused base list yields the
-    /// same ordering as [`extract_f5`](Self::extract_f5) rebuilds internally.
-    pub fn shuffled_positions(base: &[(u8, usize, usize)], seed: u64) -> Vec<(u8, usize, usize)> {
-        let mut positions = base.to_vec();
-        let mut rng = DctCoefficientRng::new(seed);
-        for i in (1..positions.len()).rev() {
-            let j = rng.gen_range(i + 1);
-            positions.swap(i, j);
-        }
-        positions
-    }
-
-    /// F5-style DCT extraction.
-    ///
-    /// `expected_bits` is the original payload bit count before redundancy
-    /// repetition. When redundancy is greater than 1, the extractor reads
-    /// `expected_bits * redundancy` bits and then majority-votes them back
-    /// down to the original length.
-    ///
-    /// **Tie sentinel:** An even `redundancy` can produce a tied vote
-    /// (`ones * 2 == redundancy`). A single tied position makes the whole
-    /// extraction ambiguous and the function returns an **empty vector** as a
-    /// sentinel meaning “tamper-detected / fail closed”. Callers must treat
-    /// `Vec::is_empty()` as extraction failure, not as “zero-length payload”.
-    /// The LSB V2 carrier (`crate::lsb_internal::extract_lsb_v2`) uses the
-    /// same fail-closed policy but signals it with `None` rather than an
-    /// empty vector; the public carrier helpers normalize both to
-    /// `StegoError::MalformedInput`. Future callers that call
-    /// `extract_f5(..., redundancy=2)` directly and check `bits.len() ==
-    /// expected_bits` will misinterpret the sentinel; prefer odd redundancy
-    /// (1,3,5…) or check for the empty sentinel explicitly before
-    /// interpreting the result.
-    #[allow(dead_code)]
-    pub fn extract_f5(
-        &self,
-        coefficients: &HashMap<u8, Vec<[i16; 64]>>,
-        expected_bits: usize,
-        seed: u64,
-    ) -> Vec<u8> {
-        let base = Self::carrier_positions(coefficients);
-        let positions = Self::shuffled_positions(&base, seed);
-        self.extract_f5_at_positions(coefficients, &positions, expected_bits)
-    }
-
-    /// F5-style extraction from an already-shuffled position list.
-    ///
-    /// Same redundancy reduction and tie sentinel as
-    /// [`extract_f5`](Self::extract_f5).
-    pub fn extract_f5_at_positions(
+    fn extract_at_positions(
         &self,
         coefficients: &HashMap<u8, Vec<[i16; 64]>>,
         positions: &[(u8, usize, usize)],
@@ -502,13 +358,61 @@ impl DctStegoF5 {
         bits
     }
 
-    /// Compute the set of (comp_id, block_idx) pairs that fall within a tile.
-    ///
-    /// The tile is defined by its grid coordinate `(tile_x, tile_y)` and pixel
-    /// size `tile_size`. For 4:2:0 chroma subsampling a 64×64 luma tile
-    /// corresponds to 8×8 luma blocks and 4×4 chroma blocks per component.
-    ///
-    /// Returns a `HashSet` for O(1) lookup during carrier collection.
+    pub fn embed_f5(
+        &self,
+        coefficients: &mut HashMap<u8, Vec<[i16; 64]>>,
+        payload: &[u8],
+        seed: u64,
+    ) -> Result<usize> {
+        if payload.is_empty() {
+            return Ok(0);
+        }
+        self.canonicalize_ac_coefficients(coefficients);
+        let positions = Self::carrier_positions(coefficients);
+        self.embed_at_positions(coefficients, payload, seed, positions, false)
+    }
+
+    pub fn carrier_positions(
+        coefficients: &HashMap<u8, Vec<[i16; 64]>>,
+    ) -> Vec<(u8, usize, usize)> {
+        Self::sorted_positions(coefficients.iter().flat_map(|(&comp_id, blocks)| {
+            blocks
+                .iter()
+                .enumerate()
+                .map(move |(block_idx, block)| (comp_id, block_idx, block))
+        }))
+    }
+
+    pub fn shuffled_positions(base: &[(u8, usize, usize)], seed: u64) -> Vec<(u8, usize, usize)> {
+        let mut positions = base.to_vec();
+        Self::shuffle_positions(&mut positions, seed);
+        positions
+    }
+
+    /// Extract majority-voted bits; a tied even-redundancy vote fails closed as an empty vector. Check `Vec::is_empty()` before use; LSB V2 signals the same policy with `None`.
+    #[allow(dead_code)]
+    pub fn extract_f5(
+        &self,
+        coefficients: &HashMap<u8, Vec<[i16; 64]>>,
+        expected_bits: usize,
+        seed: u64,
+    ) -> Vec<u8> {
+        let base = Self::carrier_positions(coefficients);
+        let positions = Self::shuffled_positions(&base, seed);
+        self.extract_f5_at_positions(coefficients, &positions, expected_bits)
+    }
+
+    /// Extract from shuffled positions; same tie sentinel as [`extract_f5`](Self::extract_f5).
+    pub fn extract_f5_at_positions(
+        &self,
+        coefficients: &HashMap<u8, Vec<[i16; 64]>>,
+        positions: &[(u8, usize, usize)],
+        expected_bits: usize,
+    ) -> Vec<u8> {
+        self.extract_at_positions(coefficients, positions, expected_bits)
+    }
+
+    /// `(comp_id, block_idx)` pairs in the tile; 4:2:0 maps a 64px luma tile to 8×8 luma and 4×4 chroma blocks.
     pub fn tile_block_set(
         header: &JpegHeader,
         coefficients: &HashMap<u8, Vec<[i16; 64]>>,
@@ -592,14 +496,7 @@ impl DctStegoF5 {
         set
     }
 
-    /// Embed payload restricted to the blocks in `tile_blocks`.
-    ///
-    /// Same algorithm as [`embed_f5`](Self::embed_f5) but the carrier set is
-    /// limited to the specified `(comp_id, block_idx)` pairs.
-    ///
-    /// Canonicalization is the caller's responsibility: run
-    /// [`canonicalize_ac_coefficients`](Self::canonicalize_ac_coefficients)
-    /// once before an embedding sequence instead of once per call.
+    /// Embed within `tile_blocks` using the `embed_f5` algorithm; caller must canonicalize once beforehand.
     pub fn embed_f5_in_blocks(
         &self,
         coefficients: &mut HashMap<u8, Vec<[i16; 64]>>,
@@ -610,115 +507,11 @@ impl DctStegoF5 {
         if payload.is_empty() {
             return Ok(0);
         }
-
-        let mut bits: Vec<u8> = payload
-            .iter()
-            .flat_map(|&b| (0..8).map(move |i| (b >> i) & 1))
-            .collect();
-
-        let original_bit_count = bits.len();
-
-        if self.redundancy > 1 {
-            let full_bits = bits.clone();
-            for _ in 1..self.redundancy {
-                bits.extend_from_slice(&full_bits);
-            }
-        }
-
-        let mut positions: Vec<(u8, usize, usize)> = Vec::new();
-        for &(comp_id, block_idx) in tile_blocks {
-            let Some(block) = coefficients.get(&comp_id).and_then(|b| b.get(block_idx)) else {
-                continue;
-            };
-            for (pos, &coef) in block.iter().enumerate().skip(1) {
-                if coef.abs() >= 2 {
-                    positions.push((comp_id, block_idx, pos));
-                }
-            }
-        }
-
-        positions.sort();
-
-        let mut rng = DctCoefficientRng::new(seed);
-        for i in (1..positions.len()).rev() {
-            let j = rng.gen_range(i + 1);
-            positions.swap(i, j);
-        }
-
-        if bits.len() > positions.len() {
-            return Err(TranscoderError::EmbeddingFailed(format!(
-                "Insufficient capacity in tile: need {} bits, have {} AC coefficients",
-                bits.len(),
-                positions.len()
-            )));
-        }
-
-        let mut bit_idx = 0usize;
-
-        for &(comp_id, block_idx, pos) in &positions {
-            if bit_idx >= bits.len() {
-                break;
-            }
-
-            let current = coefficients
-                .get(&comp_id)
-                .and_then(|b| b.get(block_idx))
-                .map(|b| b[pos])
-                .unwrap_or(0);
-            let current = Self::normalize_ac_coefficient(current);
-
-            let target_bit = bits[bit_idx];
-            let block = coefficients
-                .get_mut(&comp_id)
-                .ok_or_else(|| {
-                    TranscoderError::EmbeddingFailed(format!(
-                        "Component {} not found in coefficient map",
-                        comp_id
-                    ))
-                })?
-                .get_mut(block_idx)
-                .ok_or_else(|| {
-                    TranscoderError::EmbeddingFailed(format!(
-                        "Block index {} out of range for component {}",
-                        block_idx, comp_id
-                    ))
-                })?;
-            block[pos] = current;
-
-            let current_lsb = (current & 1) as u8;
-
-            if current_lsb == target_bit {
-                bit_idx += 1;
-                continue;
-            }
-
-            if current.abs() <= 2 {
-                block[pos] = if current > 0 { 3 } else { -3 };
-            } else if current > 0 {
-                block[pos] = current - 1;
-            } else {
-                block[pos] = current + 1;
-            }
-            bit_idx += 1;
-        }
-
-        if bit_idx < bits.len() {
-            return Err(TranscoderError::EmbeddingFailed(format!(
-                "Insufficient capacity in tile: {} bits remain unembedded",
-                bits.len() - bit_idx
-            )));
-        }
-
-        Ok(original_bit_count)
+        let positions = Self::positions_in_blocks(coefficients, tile_blocks);
+        self.embed_at_positions(coefficients, payload, seed, positions, true)
     }
 
-    /// Extract payload from the blocks in `tile_blocks`.
-    ///
-    /// Same algorithm as [`extract_f5`](Self::extract_f5) but the carrier set
-    /// is limited to the specified `(comp_id, block_idx)` pairs.
-    ///
-    /// Shares the same even-redundancy tie sentinel as [`extract_f5`](Self::extract_f5):
-    /// a tied majority vote returns an empty vector to signal failure.
+    /// Extract from `tile_blocks` with the same algorithm and even-redundancy tie sentinel as `extract_f5`.
     pub fn extract_f5_from_blocks(
         &self,
         coefficients: &HashMap<u8, Vec<[i16; 64]>>,
@@ -726,63 +519,9 @@ impl DctStegoF5 {
         seed: u64,
         tile_blocks: &HashSet<(u8, usize)>,
     ) -> Vec<u8> {
-        let mut positions: Vec<(u8, usize, usize)> = Vec::new();
-        for (comp_id, blocks) in coefficients.iter() {
-            for (block_idx, block) in blocks.iter().enumerate() {
-                if !tile_blocks.contains(&(*comp_id, block_idx)) {
-                    continue;
-                }
-                for (pos, &coef) in block.iter().enumerate().skip(1) {
-                    if coef.abs() >= 2 {
-                        positions.push((*comp_id, block_idx, pos));
-                    }
-                }
-            }
-        }
-
-        positions.sort();
-
-        let mut rng = DctCoefficientRng::new(seed);
-        for i in (1..positions.len()).rev() {
-            let j = rng.gen_range(i + 1);
-            positions.swap(i, j);
-        }
-
-        let required_bits = if self.redundancy > 1 {
-            expected_bits.saturating_mul(self.redundancy)
-        } else {
-            expected_bits
-        };
-        let mut bits = Vec::with_capacity(required_bits);
-        for &(comp_id, block_idx, pos) in positions.iter() {
-            if bits.len() >= required_bits {
-                break;
-            }
-
-            if let Some(block) = coefficients.get(&comp_id).and_then(|b| b.get(block_idx)) {
-                bits.push((block[pos] & 1) as u8);
-            }
-        }
-
-        if self.redundancy > 1 && bits.len() >= required_bits {
-            let mut decoded_bits = Vec::with_capacity(expected_bits);
-            for i in 0..expected_bits {
-                let mut ones = 0;
-                for r in 0..self.redundancy {
-                    let idx = i + r * expected_bits;
-                    if idx < bits.len() && bits[idx] == 1 {
-                        ones += 1;
-                    }
-                }
-                if ones * 2 == self.redundancy {
-                    return Vec::new();
-                }
-                decoded_bits.push(if ones > self.redundancy / 2 { 1 } else { 0 });
-            }
-            return decoded_bits;
-        }
-
-        bits
+        let base = Self::positions_in_blocks(coefficients, tile_blocks);
+        let positions = Self::shuffled_positions(&base, seed);
+        self.extract_at_positions(coefficients, &positions, expected_bits)
     }
 }
 
@@ -877,14 +616,12 @@ mod tests {
     #[test]
     fn test_seed_embed_extract() {
         let mut header = JpegHeader::default();
-        // Initialize quantization tables with non-zero values
         for (i, table_slot) in header.quantization_tables.iter_mut().take(2).enumerate() {
             let mut table = crate::jpeg_transcoder::header::QuantizationTable {
                 table_id: i as u8,
                 precision: 8,
                 values: [16; 64], // Standard luminance quantization table
             };
-            // Make some values different to ensure embedding works
             for (j, val) in table.values.iter_mut().enumerate() {
                 *val = 16 + j as u16;
             }
@@ -1018,8 +755,6 @@ mod tests {
     #[test]
     fn test_seed_embed_with_unit_quant_values() {
         let mut header = JpegHeader::default();
-        // Use value 2 which can embed both 0-bit (2 & 0xFE = 2) and 1-bit (2 | 1 = 3).
-        // This also tests that values never drop below 1 after embedding.
         for (i, table_slot) in header.quantization_tables.iter_mut().take(2).enumerate() {
             let table = crate::jpeg_transcoder::header::QuantizationTable {
                 table_id: i as u8,
@@ -1035,14 +770,12 @@ mod tests {
             .embed_seed_in_quantization_tables(&mut header, seed)
             .unwrap();
 
-        // All quantization values should remain >= 1
         for table in header.quantization_tables.iter().flatten() {
             for &val in &table.values[..64] {
                 assert!(val >= 1, "Quantization value must be >= 1, got {}", val);
             }
         }
 
-        // Seed should still be extractable
         let extracted = stego
             .extract_seed_from_quantization_tables(&header)
             .unwrap();
@@ -1125,10 +858,7 @@ mod tests {
 
     #[test]
     fn test_seed_survives_reencoding() {
-        // This test verifies that the seed survives workflows that preserve
-        // quantization tables.
         let mut header = JpegHeader::default();
-        // Initialize quantization tables with non-zero values
         for (i, table_slot) in header.quantization_tables.iter_mut().take(2).enumerate() {
             let mut table = crate::jpeg_transcoder::header::QuantizationTable {
                 table_id: i as u8,
@@ -1147,8 +877,6 @@ mod tests {
         stego
             .embed_seed_in_quantization_tables(&mut header, seed)
             .unwrap();
-
-        // Simulate a table-preserving round trip.
 
         let extracted = stego
             .extract_seed_from_quantization_tables(&header)
@@ -1237,8 +965,6 @@ mod tests {
             .embed_seed_in_quantization_tables(&mut header, seed)
             .unwrap();
 
-        // Positions holding invalid values (< 2) must be left untouched so
-        // embed and extract stay in sync.
         for table in header.quantization_tables.iter().flatten() {
             for k in (2..64).step_by(5) {
                 assert_eq!(table.values[k], 0);
@@ -1371,6 +1097,106 @@ mod tests {
 
         let ext_b = stego.extract_f5_from_blocks(&coefficients, payload_b.len() * 8, 99, &set_b);
         assert_eq!(bits_to_bytes(&ext_b), payload_b);
+    }
+
+    #[test]
+    fn whole_and_tiled_block_paths_match_for_complete_block_set() {
+        let header = make_header_420(64, 64);
+        let original = make_coefficients_for_header(&header);
+        let all_blocks: HashSet<(u8, usize)> = original
+            .iter()
+            .flat_map(|(&comp_id, blocks)| {
+                (0..blocks.len()).map(move |block_idx| (comp_id, block_idx))
+            })
+            .collect();
+        let stego = DctStegoF5::with_redundancy(1);
+        let payload = b"same carrier path";
+
+        let mut whole = original.clone();
+        let mut tiled = original;
+        stego.canonicalize_ac_coefficients(&mut whole);
+        stego.canonicalize_ac_coefficients(&mut tiled);
+
+        let whole_bits = stego.embed_f5(&mut whole, payload, 42).unwrap();
+        let tiled_bits = stego
+            .embed_f5_in_blocks(&mut tiled, payload, 42, &all_blocks)
+            .unwrap();
+        assert_eq!(whole_bits, payload.len() * 8);
+        assert_eq!(whole_bits, tiled_bits);
+        assert_eq!(whole, tiled);
+        assert_eq!(
+            stego.extract_f5(&whole, payload.len() * 8, 42),
+            stego.extract_f5_from_blocks(&tiled, payload.len() * 8, 42, &all_blocks)
+        );
+    }
+
+    #[test]
+    fn empty_payload_and_capacity_errors_match_between_paths() {
+        let header = make_header_420(64, 64);
+        let original = make_coefficients_for_header(&header);
+        let all_blocks: HashSet<(u8, usize)> = original
+            .iter()
+            .flat_map(|(&comp_id, blocks)| {
+                (0..blocks.len()).map(move |block_idx| (comp_id, block_idx))
+            })
+            .collect();
+        let stego = DctStegoF5::with_redundancy(1);
+
+        let mut whole_empty = original.clone();
+        assert_eq!(stego.embed_f5(&mut whole_empty, &[], 42).unwrap(), 0);
+        assert_eq!(whole_empty, original);
+        let mut tiled_empty = original.clone();
+        assert_eq!(
+            stego
+                .embed_f5_in_blocks(&mut tiled_empty, &[], 42, &all_blocks)
+                .unwrap(),
+            0
+        );
+        assert_eq!(tiled_empty, original);
+
+        let too_large = vec![0x5Au8; 4096];
+        let mut whole = original.clone();
+        let whole_err = stego.embed_f5(&mut whole, &too_large, 42).unwrap_err();
+        assert!(matches!(
+            &whole_err,
+            TranscoderError::EmbeddingFailed(message)
+                if message.starts_with("Insufficient capacity: need ")
+        ));
+        let mut tiled = original;
+        let tiled_err = stego
+            .embed_f5_in_blocks(&mut tiled, &too_large, 42, &all_blocks)
+            .unwrap_err();
+        assert!(matches!(
+            &tiled_err,
+            TranscoderError::EmbeddingFailed(message)
+                if message.starts_with("Insufficient capacity in tile: need ")
+        ));
+    }
+
+    #[test]
+    fn extract_f5_from_blocks_preserves_tie_sentinel() {
+        let header = make_header_420(64, 64);
+        let mut coefficients = make_coefficients_for_header(&header);
+        let tile_blocks = DctStegoF5::tile_block_set(&header, &coefficients, 0, 0, 64);
+        let payload = b"ABCD";
+        let stego = DctStegoF5::with_redundancy(2);
+        stego.canonicalize_ac_coefficients(&mut coefficients);
+        stego
+            .embed_f5_in_blocks(&mut coefficients, payload, 42, &tile_blocks)
+            .unwrap();
+
+        let base = DctStegoF5::positions_in_blocks(&coefficients, &tile_blocks);
+        let positions = DctStegoF5::shuffled_positions(&base, 42);
+        let (comp_id, block_idx, pos) = positions[0];
+        let block = coefficients
+            .get_mut(&comp_id)
+            .and_then(|blocks| blocks.get_mut(block_idx))
+            .unwrap();
+        block[pos] = flip_lsb_without_zero(block[pos]);
+
+        let extracted =
+            stego.extract_f5_from_blocks(&coefficients, payload.len() * 8, 42, &tile_blocks);
+        assert!(extracted.is_empty());
     }
 
     fn make_header_420(width: u16, height: u16) -> JpegHeader {

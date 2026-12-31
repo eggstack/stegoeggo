@@ -1,7 +1,4 @@
-//! JPEG Entropy Decoding and Encoding
-//!
-//! Handles Huffman entropy decoding of DCT coefficients from JPEG scan data
-//! and encoding coefficients back to JPEG format.
+//! Huffman entropy decoding/encoding of DCT coefficients for JPEG scan data.
 #![allow(dead_code)]
 
 use super::{JpegHeader, Result, TranscoderError};
@@ -95,21 +92,18 @@ fn build_canonical_huffman_entries(
     Ok(entries)
 }
 
-/// Zigzag ordering for 8x8 DCT blocks
 pub const ZIGZAG: [usize; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
     13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
-/// Reverse zigzag ordering
 pub const REVERSE_ZIGZAG: [usize; 64] = [
     0, 1, 5, 6, 14, 15, 27, 28, 2, 4, 7, 13, 16, 26, 29, 42, 3, 8, 12, 17, 25, 30, 41, 43, 9, 11,
     18, 24, 31, 40, 44, 53, 10, 19, 23, 32, 39, 45, 52, 54, 20, 22, 33, 38, 46, 51, 55, 60, 21, 34,
     37, 47, 50, 56, 59, 61, 35, 36, 48, 49, 57, 58, 62, 63,
 ];
 
-/// Standard JPEG Huffman tables (luminance)
 pub const STD_LUMINANCE_DC: ([u8; 16], &[u8]) = (
     [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0],
     &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
@@ -132,7 +126,6 @@ pub const STD_LUMINANCE_AC: ([u8; 16], &[u8]) = (
     ],
 );
 
-/// Standard JPEG Huffman tables (chrominance)
 pub const STD_CHROMINANCE_DC: ([u8; 16], &[u8]) = (
     [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
     &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
@@ -352,8 +345,6 @@ impl CoefficientDecoder {
         Self { header, scan_data }
     }
 
-    /// Decode all DCT coefficients from the JPEG
-    /// Returns a map of component_id -> Vec<[i16; 64]> (blocks in MCU order)
     pub fn decode(&self) -> Result<HashMap<u8, Vec<[i16; 64]>>> {
         if self.header.is_progressive {
             return Err(TranscoderError::Unsupported(
@@ -560,7 +551,6 @@ impl CoefficientDecoder {
     }
 }
 
-/// Bit writer for encoding
 struct BitWriter {
     data: Vec<u8>,
     current_byte: u8,
@@ -577,7 +567,6 @@ impl BitWriter {
     }
 
     fn write_bits(&mut self, code: u16, size: u8) {
-        // Handle size 0 (special case)
         if size == 0 {
             return;
         }
@@ -585,7 +574,6 @@ impl BitWriter {
         let mut bits_remaining = size;
 
         while bits_remaining > 0 {
-            // Get next bit
             let bit = ((code >> (bits_remaining - 1)) & 1) as u8;
             self.current_byte = (self.current_byte << 1) | bit;
             self.bits_in_byte += 1;
@@ -594,7 +582,6 @@ impl BitWriter {
             if self.bits_in_byte == 8 {
                 self.data.push(self.current_byte);
 
-                // Handle byte stuffing
                 if self.current_byte == 0xFF {
                     self.data.push(0x00);
                 }
@@ -607,7 +594,6 @@ impl BitWriter {
 
     fn align_byte(&mut self) {
         if self.bits_in_byte > 0 {
-            // Write any remaining bits padded with 1s
             while self.bits_in_byte < 8 {
                 self.current_byte = (self.current_byte << 1) | 1;
                 self.bits_in_byte += 1;
@@ -638,7 +624,6 @@ impl CoefficientEncoder {
         Self { header }
     }
 
-    /// Encode coefficient blocks back to JPEG scan data
     pub fn encode(&self, coefficients: &HashMap<u8, Vec<[i16; 64]>>) -> Result<Vec<u8>> {
         if self.header.is_progressive {
             return Err(TranscoderError::Unsupported(
@@ -648,7 +633,6 @@ impl CoefficientEncoder {
 
         let mut bit_writer = BitWriter::new();
 
-        // Calculate MCU dimensions
         let max_h_sampling = self
             .header
             .components
@@ -678,10 +662,8 @@ impl CoefficientEncoder {
             )));
         }
 
-        // Initialize DC predictors
         let mut dc_predictors: HashMap<u8, i16> = HashMap::new();
 
-        // Pre-build Huffman encode tables once
         let mut dc_enc_tables: [Option<HuffmanEncoderTable>; 4] = [None, None, None, None];
         let mut ac_enc_tables: [Option<HuffmanEncoderTable>; 4] = [None, None, None, None];
 
@@ -715,10 +697,8 @@ impl CoefficientEncoder {
             }
         }
 
-        // Process each MCU
         for mcu_y in 0..mcu_height {
             for mcu_x in 0..mcus_per_row {
-                // Process each component
                 for comp in &self.header.components {
                     let dc_enc = dc_enc_tables[comp.dc_table_id as usize]
                         .as_ref()
@@ -737,16 +717,11 @@ impl CoefficientEncoder {
                             ))
                         })?;
 
-                    // Get blocks for this component
                     let Some(blocks) = coefficients.get(&comp.component_id) else {
                         continue;
                     };
 
-                    // Block index within this component's block vector.
-                    // The decoder pushes blocks in MCU order: for each MCU, each
-                    // component's sub-blocks are pushed in (by, bx) order.
-                    // Within each MCU, this component's blocks start at
-                    // (mcu_y * mcus_per_row + mcu_x) * h * v.
+                    // Blocks arrive in MCU order at (mcu_y * mcus_per_row + mcu_x) * h * v per component.
                     for by in 0..comp.v_sampling {
                         for bx in 0..comp.h_sampling {
                             let block_idx = (mcu_y * mcus_per_row + mcu_x)
@@ -761,14 +736,12 @@ impl CoefficientEncoder {
 
                             let block = &blocks[block_idx];
 
-                            // Encode DC coefficient
                             let dc_predictor = dc_predictors.entry(comp.component_id).or_insert(0);
                             let diff = (block[0] as i32) - (*dc_predictor as i32);
                             *dc_predictor = block[0];
 
                             self.encode_dc_coefficient(&mut bit_writer, diff, dc_enc)?;
 
-                            // Encode AC coefficients
                             self.encode_ac_coefficients(&mut bit_writer, block, ac_enc)?;
                         }
                     }
@@ -786,13 +759,11 @@ impl CoefficientEncoder {
         table: &HuffmanEncoderTable,
     ) -> Result<()> {
         if diff == 0 {
-            // Size 0
             self.write_huffman_code(writer, table, 0)?;
         } else {
             let abs_diff = diff.unsigned_abs();
             let size = self.magnitude_size(u16::try_from(abs_diff).unwrap_or(u16::MAX));
 
-            // Clamp to max encodable size (standard DC tables support up to 11)
             let encodable_size = size.min(11);
             let clamped_diff = if size > 11 {
                 let max_val = (1i32 << 11) - 1;
@@ -805,15 +776,12 @@ impl CoefficientEncoder {
                 diff
             };
 
-            // Write Huffman code for size
             self.write_huffman_code(writer, table, encodable_size)?;
 
-            // Write magnitude bits (without sign extension)
             if clamped_diff > 0 {
                 writer.write_bits(clamped_diff as u16, encodable_size);
             } else {
-                // JPEG negative-value representation: add the max positive value
-                // for this size and write the resulting codeword bits.
+                // JPEG negatives use the max positive value plus the difference.
                 let magnitude = (clamped_diff + ((1i32 << encodable_size) - 1)) as u16;
                 writer.write_bits(magnitude, encodable_size);
             }
@@ -1018,13 +986,6 @@ mod tests {
 
     #[test]
     fn test_block_storage_is_natural_order() {
-        // Verify that block[ZIGZAG[k]] stores coefficient at natural position.
-        // ZIGZAG[k] maps zigzag index k to natural (row-major) position.
-        // The standard zigzag for the first few positions:
-        //   zigzag 0 -> natural 0  (0,0) DC
-        //   zigzag 1 -> natural 1  (0,1)
-        //   zigzag 2 -> natural 8  (1,0)
-        //   zigzag 3 -> natural 16 (2,0)
         assert_eq!(ZIGZAG[0], 0);
         assert_eq!(ZIGZAG[1], 1);
         assert_eq!(ZIGZAG[2], 8);

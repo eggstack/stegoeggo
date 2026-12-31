@@ -54,10 +54,7 @@ impl super::RightsMetadataProtector {
         let derived = crate::webp_container::derive_features(&parsed);
         let features = derived.with_xmp(has_metadata);
         let vp8x_flags = features.as_vp8x_flags();
-        // Note: if the original WebP was malformed (reserved VP8X bits 0xC1
-        // set), `derive_features` + `validate_webp_output` silently
-        // normalizes it to valid. This is intentional — injection fixes
-        // reserved bits rather than preserving malformed flags.
+        // Injection normalizes malformed reserved VP8X bits rather than preserving them.
 
         let vp8x_data = crate::webp_container::encode_vp8x_chunk(width, height, vp8x_flags)?;
         output.extend_from_slice(b"VP8X");
@@ -214,7 +211,6 @@ impl super::RightsMetadataProtector {
 
         let dmi_val = dmi.unwrap_or(DmiValue::Unspecified);
 
-        // Build XMP chunk with DMI, seed, and legal notice embedded as XMP properties
         let xmp_chunk =
             Self::create_webp_xmp_chunk(&Self::generate_xmp_notice(dmi_val, seed, legal));
 
@@ -247,8 +243,6 @@ impl super::RightsMetadataProtector {
             output[20] = flags;
         }
 
-        // Update RIFF file size in header (bytes 4-8, little-endian)
-        // RIFF size = total file size - 8 (RIFF header + size field)
         let new_riff_size = (output.len() - 8) as u32;
         output[4] = new_riff_size as u8;
         output[5] = (new_riff_size >> 8) as u8;
@@ -258,7 +252,6 @@ impl super::RightsMetadataProtector {
         Ok(output)
     }
 
-    /// Creates a WebP XMP chunk with the standard `XMP ` FourCC.
     pub(super) fn create_webp_xmp_chunk(xmp_data: &[u8]) -> Vec<u8> {
         let mut chunk = Vec::new();
         chunk.extend_from_slice(b"XMP ");
@@ -274,8 +267,6 @@ impl super::RightsMetadataProtector {
         xmp_data.to_vec()
     }
 
-    /// Creates a WebP EXIF chunk with UserComment containing the seed.
-    /// Uses the standard `EXIF` FourCC.
     pub(super) fn create_webp_exif_chunk(seed: u64) -> Vec<u8> {
         let comment = format!("Protection seed: {}", seed);
         let mut exif_data = Vec::new();
@@ -404,10 +395,7 @@ impl super::RightsMetadataProtector {
         let mut output = Vec::with_capacity(webp_data.len());
         output.extend_from_slice(&webp_data[0..12]);
 
-        // XMP is intentionally left in place: injection replaces stego-owned
-        // XMP at the rdf:Description level (merge_or_replace_webp_xmp),
-        // preserving unrelated descriptions. Only non-XMP stego-owned
-        // content — legacy EXIF seed chunks — is stripped here.
+        // Only non-XMP stego-owned content is stripped; injection merges XMP in place.
         let mut removed_exif = false;
         let mut pos = 12;
         while pos + 8 <= webp_data.len() {

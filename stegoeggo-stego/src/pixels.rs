@@ -1,31 +1,4 @@
-//! Borrowed packed/strided pixel buffers for the LSB carrier.
-//!
-//! [`PixelView`] and [`PixelViewMut`] let callers use caller-owned RGB/RGBA
-//! bytes — including strided camera, video, GUI, and FFI buffers — without
-//! converting into an `image::RgbaImage`. The logical carrier mapping is
-//! identical to the `RgbaImage` path: pixel-major RGB order over
-//! `width * height * 3` slots, so equivalent pixels produce byte-identical
-//! carrier channels.
-//!
-//! Alpha bytes (RGBA) and row padding (strided rows) are never carriers and
-//! are never mutated. All geometry arithmetic is checked; malformed views
-//! return [`StegoError::InvalidConfig`]. Capacity failure is atomic: a
-//! failed embed leaves the buffer byte-for-byte unchanged.
-//!
-//! # Examples
-//!
-//! ```rust
-//! use stegoeggo_stego::lsb::LsbConfig;
-//! use stegoeggo_stego::pixels::{PixelLayout, PixelViewMut};
-//!
-//! let mut bytes = vec![0x7Fu8; 64 * 64 * 3];
-//! let mut view = PixelViewMut::new(&mut bytes, 64, 64, PixelLayout::Rgb8, 64 * 3).unwrap();
-//! let config = LsbConfig::new(42);
-//! let report = view.embed(b"payload", &config).unwrap();
-//! assert!(report.embedded);
-//! let view = view.as_view();
-//! assert_eq!(view.extract(b"payload".len(), &config).unwrap(), b"payload");
-//! ```
+//! Borrowed packed/strided pixel buffers for the LSB carrier using the same logical slots as `RgbaImage`; alpha and padding stay untouched.
 
 use crate::error::StegoError;
 use crate::lsb::LsbConfig;
@@ -41,8 +14,7 @@ use crate::types::TileConfig;
 pub enum PixelLayout {
     /// Three bytes per pixel (R, G, B); every byte is a carrier slot.
     Rgb8,
-    /// Four bytes per pixel (R, G, B, A); RGB bytes are carrier slots and
-    /// the alpha byte is never read as a carrier nor mutated.
+    /// Four bytes per pixel (R, G, B, A); alpha is never read or mutated.
     Rgba8,
 }
 
@@ -132,9 +104,7 @@ pub struct PixelView<'a> {
 }
 
 impl<'a> PixelView<'a> {
-    /// Borrow a packed (`stride == width * bytes_per_pixel`) or strided
-    /// buffer. Row padding beyond the packed row length is never read as a
-    /// carrier.
+    /// Borrow a packed (`stride == width * bytes_per_pixel`) or strided buffer.
     pub fn new(
         bytes: &'a [u8],
         width: u32,
@@ -270,8 +240,7 @@ pub struct PixelViewMut<'a> {
 }
 
 impl<'a> PixelViewMut<'a> {
-    /// Borrow a packed (`stride == width * bytes_per_pixel`) or strided
-    /// buffer mutably. Alpha bytes and row padding are never mutated.
+    /// Borrow a packed or strided buffer mutably; alpha and padding are never mutated.
     pub fn new(
         bytes: &'a mut [u8],
         width: u32,
@@ -330,10 +299,7 @@ impl<'a> PixelViewMut<'a> {
         self.as_view().capacity(payload_len, config)
     }
 
-    /// Embed raw bytes in place, matching `lsb::embed_in_place`.
-    ///
-    /// Capacity is checked before the first mutation, so an insufficient
-    /// carrier is left unchanged.
+    /// Embed raw bytes in place, matching `lsb::embed_in_place`; insufficient capacity leaves it unchanged.
     pub fn embed(
         &mut self,
         payload: &[u8],
@@ -341,6 +307,11 @@ impl<'a> PixelViewMut<'a> {
     ) -> Result<crate::InPlaceEmbedReport, StegoError> {
         if self.geometry.width == 0 || self.geometry.height == 0 {
             return Err(StegoError::EmptyCarrier);
+        }
+        if payload.is_empty() {
+            return Err(StegoError::InvalidConfig(
+                "empty payload requires no carrier".to_string(),
+            ));
         }
         checked_lsb_available_slots(self.geometry.width, self.geometry.height)?;
         Ok(embed_v2_in_place_carrier(
@@ -361,8 +332,7 @@ impl<'a> PixelViewMut<'a> {
         self.embed(&framed, config)
     }
 
-    /// Embed raw bytes once per tile in place, matching
-    /// `lsb::embed_tiled_in_place`.
+    /// Embed raw bytes once per tile in place, matching `lsb::embed_tiled_in_place`.
     pub fn embed_tiled(
         &mut self,
         payload: &[u8],
@@ -379,8 +349,7 @@ impl<'a> PixelViewMut<'a> {
         ))
     }
 
-    /// Embed a framed payload once per tile in place, matching
-    /// `lsb::embed_tiled_framed`.
+    /// Embed a framed payload once per tile in place, matching `lsb::embed_tiled_framed`.
     pub fn embed_tiled_framed(
         &mut self,
         payload: &[u8],
@@ -1054,6 +1023,56 @@ mod tests {
         assert_eq!(
             framed_view.extract_tiled_framed(&tile, 64).unwrap(),
             b"mut extract"
+        );
+    }
+
+    #[test]
+    fn empty_payload_matches_lsb_embed_in_place_and_valid_payload_embeds() {
+        let (width, height) = (16u32, 16u32);
+        let config = LsbConfig::new(42);
+        let backing = pattern_rgba(width, height);
+        let mut image = image::RgbaImage::from_raw(width, height, backing.clone()).unwrap();
+        let image_err = lsb::embed_in_place(&mut image, &[], &config).unwrap_err();
+
+        let mut view_bytes = backing.clone();
+        let view_err = {
+            let mut view = PixelViewMut::new(
+                &mut view_bytes,
+                width,
+                height,
+                PixelLayout::Rgba8,
+                (width as usize) * 4,
+            )
+            .unwrap();
+            view.embed(&[], &config).unwrap_err()
+        };
+
+        assert!(matches!(
+            &image_err,
+            StegoError::InvalidConfig(message) if message == "empty payload requires no carrier"
+        ));
+        assert!(matches!(
+            &view_err,
+            StegoError::InvalidConfig(message) if message == "empty payload requires no carrier"
+        ));
+        assert_eq!(view_err.to_string(), image_err.to_string());
+        assert_eq!(image.as_raw(), &backing);
+        assert_eq!(view_bytes, backing);
+
+        let payload = b"valid";
+        let mut view = PixelViewMut::new(
+            &mut view_bytes,
+            width,
+            height,
+            PixelLayout::Rgba8,
+            (width as usize) * 4,
+        )
+        .unwrap();
+        let report = view.embed(payload, &config).unwrap();
+        assert!(report.embedded);
+        assert_eq!(
+            view.as_view().extract(payload.len(), &config).unwrap(),
+            payload
         );
     }
 }

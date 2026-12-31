@@ -1,13 +1,3 @@
-//! Direct third-party consumer fixture for `stegoeggo-stego`.
-//!
-//! Compiles and runs against the default feature set only: no
-//! `application-support`, no parent rights-protection crate. Covers the
-//! recommended generic surface: validated configuration, LSB raw/framed/
-//! in-place/tiled operations, packed/strided pixel views, JPEG support
-//! probing, strict and best-effort JPEG embedding, framed/tiled JPEG
-//! extraction, opaque prepared-JPEG reuse, and the transactional seed hint
-//! including its insufficient-hint failure.
-
 use stegoeggo_stego::{
     frame, jpeg,
     jpeg::JpegConfig,
@@ -57,8 +47,6 @@ fn encode_progressive_jpeg(rgb: &image::RgbImage) -> Vec<u8> {
     buf
 }
 
-/// Rewrite every 8-bit quantization value in every DQT segment to 1,
-/// leaving segment structure intact.
 fn flatten_quantization_tables(jpeg_bytes: &[u8]) -> Vec<u8> {
     let mut output = jpeg_bytes.to_vec();
     let mut pos = 2;

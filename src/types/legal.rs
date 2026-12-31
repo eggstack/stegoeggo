@@ -2,22 +2,6 @@ use super::*;
 use serde::{Deserialize, Serialize};
 
 /// A text value with an associated language tag.
-///
-/// Used for metadata fields that support localization, such as
-/// `xmpRights:UsageTerms`. The default language is `"x-default"`.
-///
-/// # Examples
-///
-/// ```no_run
-/// use stegoeggo::LocalizedText;
-///
-/// let terms = LocalizedText::new("All rights reserved.");
-/// assert_eq!(terms.text(), "All rights reserved.");
-/// assert_eq!(terms.lang(), "x-default");
-///
-/// let french = LocalizedText::with_lang("Tous droits réservés.", "fr");
-/// assert_eq!(french.lang(), "fr");
-/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalizedText {
     text: String,
@@ -80,12 +64,6 @@ impl std::fmt::Display for LocalizedText {
 }
 
 /// Normalized rights notice produced by the pipeline before format encoding.
-///
-/// All format writers (PNG tEXt, JPEG COM, WebP XMP) consume the same
-/// `RightsNotice` instance, ensuring semantically equivalent metadata
-/// regardless of output format.
-///
-/// Created by [`ProtectionContext::normalize_rights_notice`].
 #[derive(Debug, Clone, Default)]
 pub struct RightsNotice {
     pub(crate) copyright_holder: Option<String>,
@@ -224,12 +202,6 @@ impl RightsNotice {
     }
 
     /// Returns `true` if any legal text field is set (ignores DMI).
-    ///
-    /// This checks only the 16 textual legal fields and ignores the `dmi`
-    /// policy. Use `RightsNotice::has_notice()` (which includes DMI) when
-    /// deciding whether to emit `PLUS:DataMining`. A bare
-    /// `usage_terms_lang` without `usage_terms` does not count (a language
-    /// tag alone is a qualifier, not content).
     #[must_use]
     pub fn has_legal_content(&self) -> bool {
         self.copyright_holder.is_some()
@@ -409,10 +381,7 @@ impl RightsNotice {
         self
     }
 
-    /// Merge fields from [`LegalMetadata`] into this notice.
-    ///
-    /// Only sets fields that are `Some` in the legal metadata; existing
-    /// notice fields are preserved when the legal metadata field is `None`.
+    /// Merges set fields from [`LegalMetadata`] into this notice.
     #[must_use]
     pub fn with_legal_metadata_fields(mut self, legal: &LegalMetadata) -> Self {
         if let Some(v) = legal.copyright_holder() {
@@ -468,7 +437,6 @@ impl RightsNotice {
 }
 
 /// Legal metadata for copyright and AI training restrictions.
-/// This information is embedded in the image for legal discovery and proof of intent.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LegalMetadata {
     copyright_holder: Option<String>,
@@ -489,13 +457,19 @@ pub struct LegalMetadata {
     notice_applied_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ParsedTimestamp {
+    pub(crate) year: u32,
+    pub(crate) month: u32,
+    pub(crate) day: u32,
+    pub(crate) hour: u32,
+    pub(crate) minute: u32,
+    pub(crate) second: u32,
+    pub(crate) offset_seconds: i64,
+}
+
 impl LegalMetadata {
     /// Maximum byte length for any single metadata field.
-    ///
-    /// This limit ensures field values fit safely within JPEG segment length fields
-    /// (u16: 65535 bytes max) and PNG chunk length fields (u32: 4 GiB max) after
-    /// accounting for overhead bytes in the marker/chunk structure. The 8 KiB limit
-    /// is generous for all practical metadata fields while preventing overflow.
     pub const MAX_FIELD_LEN: usize = 8192;
 
     /// Creates a new `LegalMetadata` with all fields unset.
@@ -504,18 +478,7 @@ impl LegalMetadata {
         Self::default()
     }
 
-    /// Validates that all set fields are within the allowed byte length.
-    ///
-    /// Returns `Ok(())` if all fields are valid, or `Err` with a description
-    /// of the first invalid field found.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::Error::Config`] if any field exceeds [`Self::MAX_FIELD_LEN`] bytes.
-    ///
-    /// URL fields (`license_url`, `web_statement_of_rights`, `licensor_url`)
-    /// are also validated for basic syntactic correctness (scheme + authority).
-    /// The `usage_terms_lang` field is validated as a BCP 47 language tag.
+    /// Validates field lengths, URL syntax, language tags, and timestamps.
     pub fn validate(&self) -> crate::Result<()> {
         let check = |name: &str, val: &Option<String>| -> crate::Result<()> {
             if let Some(v) = val {
@@ -597,6 +560,19 @@ impl LegalMetadata {
         })
     }
 
+    pub(crate) fn is_leap_year(year: u32) -> bool {
+        year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+    }
+
+    pub(crate) fn days_in_month(year: u32, month: u32) -> Option<u32> {
+        match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
+            4 | 6 | 9 | 11 => Some(30),
+            2 => Some(if Self::is_leap_year(year) { 29 } else { 28 }),
+            _ => None,
+        }
+    }
+
     pub(crate) fn validate_date(field_name: &str, value: &str) -> crate::Result<()> {
         if value.is_empty() {
             return Err(crate::Error::Config(format!(
@@ -606,7 +582,6 @@ impl LegalMetadata {
         }
         let valid = match value.len() {
             10 => {
-                // YYYY-MM-DD
                 value.as_bytes()[4] == b'-'
                     && value.as_bytes()[7] == b'-'
                     && value.bytes().enumerate().all(|(i, b)| match i {
@@ -615,7 +590,6 @@ impl LegalMetadata {
                     })
             }
             20 => {
-                // YYYY-MM-DDTHH:MM:SSZ
                 value.as_bytes()[4] == b'-'
                     && value.as_bytes()[7] == b'-'
                     && value.as_bytes()[10] == b'T'
@@ -631,7 +605,6 @@ impl LegalMetadata {
                     })
             }
             25 => {
-                // YYYY-MM-DDTHH:MM:SS+HH:MM
                 value.as_bytes()[4] == b'-'
                     && value.as_bytes()[7] == b'-'
                     && value.as_bytes()[10] == b'T'
@@ -674,18 +647,9 @@ impl LegalMetadata {
             )));
         }
 
-        let max_day = match month {
-            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-            4 | 6 | 9 | 11 => 30,
-            2 => {
-                if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
-                {
-                    29
-                } else {
-                    28
-                }
-            }
-            _ => {
+        let max_day = match Self::days_in_month(year, month) {
+            Some(max_day) => max_day,
+            None => {
                 return Err(crate::Error::Config(format!(
                     "Date field '{}' has invalid month {}: must be 01-12",
                     field_name, month
@@ -739,12 +703,49 @@ impl LegalMetadata {
         Ok(())
     }
 
+    pub(crate) fn parse_timestamp_components(
+        field_name: &str,
+        value: &str,
+    ) -> crate::Result<ParsedTimestamp> {
+        Self::validate_date(field_name, value)?;
+        let year = Self::parse_date_component(field_name, "year", &value[0..4])?;
+        let month = Self::parse_date_component(field_name, "month", &value[5..7])?;
+        let day = Self::parse_date_component(field_name, "day", &value[8..10])?;
+        let (hour, minute, second, offset_seconds) = match value.len() {
+            10 => (0, 0, 0, 0),
+            20 => (
+                Self::parse_date_component(field_name, "hour", &value[11..13])?,
+                Self::parse_date_component(field_name, "minute", &value[14..16])?,
+                Self::parse_date_component(field_name, "second", &value[17..19])?,
+                0,
+            ),
+            25 => {
+                let hour = Self::parse_date_component(field_name, "hour", &value[11..13])?;
+                let minute = Self::parse_date_component(field_name, "minute", &value[14..16])?;
+                let second = Self::parse_date_component(field_name, "second", &value[17..19])?;
+                let offset_hour =
+                    Self::parse_date_component(field_name, "UTC offset hour", &value[20..22])?;
+                let offset_minute =
+                    Self::parse_date_component(field_name, "UTC offset minute", &value[23..25])?;
+                let sign = if value.as_bytes()[19] == b'+' { 1 } else { -1 };
+                let offset_seconds =
+                    sign * (i64::from(offset_hour) * 3600 + i64::from(offset_minute) * 60);
+                (hour, minute, second, offset_seconds)
+            }
+            _ => unreachable!("validate_date rejects unsupported lengths"),
+        };
+        Ok(ParsedTimestamp {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            offset_seconds,
+        })
+    }
+
     /// Returns `true` if any legal metadata field is set (ignores DMI).
-    ///
-    /// Like `RightsNotice::has_legal_content`, this checks only textual
-    /// fields. DMI is tracked separately via `LegalMetadata::has_content`
-    /// vs `RightsNotice::has_notice`. A bare `usage_terms_lang` without
-    /// `usage_terms` does not count.
     #[must_use]
     pub fn has_content(&self) -> bool {
         self.copyright_holder.is_some()
@@ -789,8 +790,6 @@ impl LegalMetadata {
     }
 
     /// Returns the usage terms language tag, if set.
-    ///
-    /// Defaults to `"x-default"` when using [`LegalMetadata::with_usage_terms_localized`].
     #[must_use]
     pub fn usage_terms_lang(&self) -> Option<&str> {
         self.usage_terms_lang.as_deref()
@@ -891,9 +890,6 @@ impl LegalMetadata {
     }
 
     /// Sets the usage terms with an explicit language tag.
-    ///
-    /// The language tag is emitted as `xml:lang` in XMP `rdf:Alt` containers.
-    /// Defaults to `"x-default"` if not specified.
     #[must_use]
     pub fn with_usage_terms_localized(mut self, terms: impl Into<LocalizedText>) -> Self {
         let lt = terms.into();
@@ -1170,5 +1166,109 @@ mod tests {
     fn usage_terms_lang_rejects_invalid_tag() {
         assert!(with_lang("not a tag!!!").validate().is_err());
         assert!(with_lang("").validate().is_err());
+    }
+
+    fn parse_timestamp(value: &str) -> crate::Result<ParsedTimestamp> {
+        LegalMetadata::parse_timestamp_components("field", value)
+    }
+
+    #[test]
+    fn leap_year_and_days_in_month_helpers_follow_gregorian_rules() {
+        assert!(!LegalMetadata::is_leap_year(1900));
+        assert!(LegalMetadata::is_leap_year(2000));
+        assert!(LegalMetadata::is_leap_year(2024));
+        assert!(!LegalMetadata::is_leap_year(2023));
+        assert_eq!(LegalMetadata::days_in_month(1900, 2), Some(28));
+        assert_eq!(LegalMetadata::days_in_month(2000, 2), Some(29));
+        assert_eq!(LegalMetadata::days_in_month(2024, 2), Some(29));
+        assert_eq!(LegalMetadata::days_in_month(2024, 4), Some(30));
+        assert_eq!(LegalMetadata::days_in_month(2024, 12), Some(31));
+        assert_eq!(LegalMetadata::days_in_month(2024, 0), None);
+        assert_eq!(LegalMetadata::days_in_month(2024, 13), None);
+    }
+
+    #[test]
+    fn validate_date_accepts_leap_days_and_offsets() {
+        for value in [
+            "1900-02-28",
+            "2000-02-29",
+            "2024-02-29T23:59:59Z",
+            "2024-02-29T23:59:59+23:59",
+            "2024-02-29T00:00:00-23:59",
+        ] {
+            assert!(
+                LegalMetadata::validate_date("field", value).is_ok(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_date_rejects_invalid_dates_and_separators() {
+        for value in [
+            "1900-02-29",
+            "2023-02-29T00:00:00Z",
+            "2024-02-30",
+            "2024/02/29",
+            "2024-02-29 00:00:00Z",
+            "2024-02-29T00:00:00+0530",
+            "2024-02-29T24:00:00Z",
+            "2024-02-29T00:60:00Z",
+            "2024-02-29T00:00:60Z",
+            "2024-02-29T00:00:00+24:00",
+            "2024-02-29T00:00:00+00:60",
+            "0000-01-01",
+        ] {
+            assert!(
+                LegalMetadata::validate_date("field", value).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_timestamp_components_extracts_validated_components() {
+        let date = parse_timestamp("2024-02-29").unwrap();
+        assert_eq!(
+            (
+                date.year,
+                date.month,
+                date.day,
+                date.hour,
+                date.minute,
+                date.second,
+                date.offset_seconds,
+            ),
+            (2024, 2, 29, 0, 0, 0, 0)
+        );
+
+        let utc = parse_timestamp("2024-02-29T05:30:15Z").unwrap();
+        assert_eq!(
+            (utc.hour, utc.minute, utc.second, utc.offset_seconds),
+            (5, 30, 15, 0)
+        );
+
+        let plus = parse_timestamp("2024-02-29T05:30:15+05:30").unwrap();
+        assert_eq!(plus.offset_seconds, 19_800);
+
+        let minus = parse_timestamp("2024-02-29T05:30:15-05:30").unwrap();
+        assert_eq!(minus.offset_seconds, -19_800);
+
+        assert!(parse_timestamp("1900-02-29").is_err());
+        assert!(parse_timestamp("2024/02/29").is_err());
+    }
+
+    #[test]
+    fn validate_date_error_messages_are_stable() {
+        let err = LegalMetadata::validate_date("notice_applied_at", "2023-02-29").unwrap_err();
+        assert!(err.to_string().contains(
+            "Date field 'notice_applied_at' has invalid day 29 for month 2: must be 01-28"
+        ));
+
+        let err = LegalMetadata::validate_date("notice_applied_at", "2024-02-29T00:00:00+24:00")
+            .unwrap_err();
+        assert!(err.to_string().contains(
+            "Date field 'notice_applied_at' has invalid UTC offset +24:00: must be +HH:MM or -HH:MM with HH<=23, MM<=59"
+        ));
     }
 }

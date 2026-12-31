@@ -19,6 +19,22 @@ fail() {
     exit 1
 }
 
+wait_for_port() {
+    local port_file="$1"
+    local attempts=200
+    local attempt=0
+    while [[ ! -s "$port_file" ]]; do
+        if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+            fail "fixture HTTP server (pid $SERVER_PID) exited before writing $port_file"
+        fi
+        attempt=$((attempt + 1))
+        if (( attempt >= attempts )); then
+            fail "timed out after 10s waiting for fixture HTTP server (pid $SERVER_PID) to write $port_file"
+        fi
+        sleep 0.05
+    done
+}
+
 sha256() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | awk '{print $1}'
@@ -97,12 +113,12 @@ port_file.write_text(str(server.server_port))
 server.serve_forever()
 PY
 SERVER_PID=$!
-until [[ -s "$PORT_FILE" ]]; do sleep 0.05; done
+wait_for_port "$PORT_FILE"
 
 BASE_URL="http://127.0.0.1:$(<"$PORT_FILE")"
 CLI_BINARY="$ROOT_DIR/target/debug/stegoeggo"
 if [[ ! -x "$CLI_BINARY" ]]; then
-    cargo build --locked --package stegoeggo-cli --bin stegoeggo
+    cargo build --locked --manifest-path "$ROOT_DIR/Cargo.toml" --package stegoeggo-cli --bin stegoeggo
 fi
 
 mkdir -p "$TEMP_ROOT/api/v1/crates"

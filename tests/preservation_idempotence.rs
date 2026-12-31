@@ -43,8 +43,6 @@ fn legal_b() -> LegalMetadata {
         .with_web_statement_of_rights("https://b.example.com/rights")
 }
 
-// ── Workstream D: Preservation and idempotence ──────────────────────────────
-
 #[test]
 fn idempotent_png_replace_stego_owned() {
     let base = make_test_image_png(64, 64);

@@ -9,9 +9,6 @@ use crate::types::{
 use image::{DynamicImage, GenericImageView};
 use std::io::Cursor;
 
-/// Internal pipeline output that carries both the processed bytes and the
-/// structured embedding outcome. Public functions extract just the bytes;
-/// `process_request_bytes_with_report` uses the full result.
 pub(crate) struct PipelineResult {
     pub bytes: Vec<u8>,
     pub embed_summary: Option<EmbedOutcomeSummary>,
@@ -97,12 +94,7 @@ pub(crate) fn process_plan_bytes(
 
     match plan.channels().hidden_marker {
         HiddenMarkerMode::Disabled => {
-            debug_assert!(false, "Disabled hidden marker is handled above");
-            let bytes = execute_metadata_only(img_bytes, plan, budget)?;
-            Ok(PipelineResult {
-                bytes,
-                embed_summary: None,
-            })
+            unreachable!("Disabled hidden marker is handled above")
         }
         HiddenMarkerMode::SeedOnly => execute_seed_only_and_metadata(
             img_bytes,
@@ -132,6 +124,18 @@ pub(crate) fn process_plan_bytes(
     }
 }
 
+fn finalize_metadata(
+    bytes: &[u8],
+    plan: &ResolvedProtectionPlan,
+    output_format: ImageOutputFormat,
+    metadata_trap: &RightsMetadataProtector,
+    budget: &mut crate::resource_limits::OperationObserver,
+) -> Result<Vec<u8>> {
+    let result = metadata_trap.inject_bytes_from_plan(bytes, plan)?;
+    observe_metadata_work(&result, output_format, budget)?;
+    Ok(result)
+}
+
 pub(crate) fn execute_metadata_only(
     img_bytes: &[u8],
     plan: &ResolvedProtectionPlan,
@@ -149,14 +153,10 @@ pub(crate) fn execute_metadata_only(
             plan.processing().progressive_jpeg,
             plan.processing().jpeg_quality,
         )?;
-        let result = metadata_trap.inject_bytes_from_plan(&encoded, plan)?;
-        observe_metadata_work(&result, output_format, budget)?;
-        return Ok(result);
+        return finalize_metadata(&encoded, plan, output_format, &metadata_trap, budget);
     }
 
-    let result = metadata_trap.inject_bytes_from_plan(img_bytes, plan)?;
-    observe_metadata_work(&result, output_format, budget)?;
-    Ok(result)
+    finalize_metadata(img_bytes, plan, output_format, &metadata_trap, budget)
 }
 
 pub(crate) fn execute_full_marker_and_metadata(
@@ -173,8 +173,7 @@ pub(crate) fn execute_full_marker_and_metadata(
         let with_stego =
             steganography.apply_dct_stego_bytes_from_plan(img_bytes, plan, tile_size)?;
         let (output, embed_summary) = with_stego.into_parts();
-        let bytes = metadata_trap.inject_bytes_from_plan(&output, plan)?;
-        observe_metadata_work(&bytes, output_format, budget)?;
+        let bytes = finalize_metadata(&output, plan, output_format, metadata_trap, budget)?;
         return Ok(PipelineResult {
             bytes,
             embed_summary: Some(embed_summary),
@@ -195,8 +194,7 @@ pub(crate) fn execute_full_marker_and_metadata(
         let with_stego =
             steganography.apply_dct_stego_bytes_from_plan(&jpeg_bytes, plan, tile_size)?;
         let (output, embed_summary) = with_stego.into_parts();
-        let bytes = metadata_trap.inject_bytes_from_plan(&output, plan)?;
-        observe_metadata_work(&bytes, output_format, budget)?;
+        let bytes = finalize_metadata(&output, plan, output_format, metadata_trap, budget)?;
         return Ok(PipelineResult {
             bytes,
             embed_summary: Some(embed_summary),
@@ -211,8 +209,7 @@ pub(crate) fn execute_full_marker_and_metadata(
         plan.processing().progressive_jpeg,
         plan.processing().jpeg_quality,
     )?;
-    let bytes = metadata_trap.inject_bytes_from_plan(&encoded, plan)?;
-    observe_metadata_work(&bytes, output_format, budget)?;
+    let bytes = finalize_metadata(&encoded, plan, output_format, metadata_trap, budget)?;
     Ok(PipelineResult {
         bytes,
         embed_summary,
@@ -231,8 +228,7 @@ pub(crate) fn execute_seed_only_and_metadata(
 ) -> Result<PipelineResult> {
     if input_format == ImageOutputFormat::Jpeg && output_format == ImageOutputFormat::Jpeg {
         let with_seed = steganography.apply_qtable_seed_bytes(img_bytes, plan.seed())?;
-        let bytes = metadata_trap.inject_bytes_from_plan(&with_seed, plan)?;
-        observe_metadata_work(&bytes, output_format, budget)?;
+        let bytes = finalize_metadata(&with_seed, plan, output_format, metadata_trap, budget)?;
         return Ok(PipelineResult {
             bytes,
             embed_summary: None,
@@ -250,8 +246,7 @@ pub(crate) fn execute_seed_only_and_metadata(
             plan.processing().jpeg_quality,
         )?;
         let with_seed = steganography.apply_qtable_seed_bytes(&jpeg_bytes, plan.seed())?;
-        let bytes = metadata_trap.inject_bytes_from_plan(&with_seed, plan)?;
-        observe_metadata_work(&bytes, output_format, budget)?;
+        let bytes = finalize_metadata(&with_seed, plan, output_format, metadata_trap, budget)?;
         return Ok(PipelineResult {
             bytes,
             embed_summary: None,
@@ -270,8 +265,7 @@ pub(crate) fn execute_seed_only_and_metadata(
         plan.processing().progressive_jpeg,
         plan.processing().jpeg_quality,
     )?;
-    let bytes = metadata_trap.inject_bytes_from_plan(&encoded, plan)?;
-    observe_metadata_work(&bytes, output_format, budget)?;
+    let bytes = finalize_metadata(&encoded, plan, output_format, metadata_trap, budget)?;
     Ok(PipelineResult {
         bytes,
         embed_summary: None,

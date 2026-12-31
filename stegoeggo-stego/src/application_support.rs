@@ -1,33 +1,3 @@
-//! Hidden parent-crate compatibility and search support.
-//!
-//! This module is `#[doc(hidden)]` behind the optional `application-support`
-//! feature. It is not part of the stable generic API.
-//!
-//! Retained exports and why each is not stable generic API:
-//!
-//! - `legacy_lsb_required_slots`, `legacy_lsb_extract`,
-//!   `legacy_lsb_extract_range`: legacy V1 compatibility only. Promoting them
-//!   would misrepresent a superseded format as recommended generic API.
-//! - `seed_fallback_embed`, `seed_fallback_extract`: historical StegoEggo LSB
-//!   seed fallback needed for verification of existing images. No generic
-//!   user-facing contract justifies stable promotion.
-//! - `tile_seed`: tile-coordinate seed derivation needed by the application's
-//!   V3/legacy candidate classification, which cannot be expressed as generic
-//!   carrier recovery. Generic tiled operations derive seeds internally.
-//! - `TiledJpegSearch`, `TiledJpegCandidateKey`: application-specific bounded
-//!   candidate search for V3/legacy classification. Generic tiled extraction
-//!   uses its own private bounded search without exposing candidate keys.
-//! - `JpegSearchContext`: single-decode application verification reuse
-//!   (standard probing plus tiled fallback share one decode). Standard
-//!   probing delegates to the same decoded-state helpers as the public
-//!   [`crate::prepared::PreparedJpeg`]; the tiled candidate classification
-//!   across redundancies and legacy payload versions is
-//!   StegoEggo-specific and stays hidden. Generic consumers must use
-//!   [`crate::prepared::PreparedJpeg`], never this context.
-//!
-//! Ordinary current LSB/JPEG/tiled embedding uses the stable `lsb`/`jpeg`
-//! APIs directly. No hidden wrapper duplicates those paths.
-
 use crate::error::StegoResult;
 use crate::lsb_internal;
 use image::RgbaImage;

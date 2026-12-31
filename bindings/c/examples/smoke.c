@@ -1,15 +1,6 @@
-/* StegoEggo C ABI v1 artifact smoke.
- *
- * Dependency-free C11 consumer shipped inside every release-c artifact
- * bundle (examples/smoke.c). It synthesizes its own tiny PNG, protects
- * it metadata-only with a deterministic seed + timestamp, verifies the
- * result, exercises the verification JSON buffer, triggers one
- * invalid-argument error, and frees every handle.
- *
- * Build (example, Linux):
- *   cc -std=c11 -Wall -Wextra -Werror smoke.c -I../include \
- *     -L../lib -lstegoeggo_c -o smoke
- */
+/* Dependency-free C11 artifact smoke: synthesize, protect, verify, free.
+ * Build: cc -std=c11 -Wall -Wextra -Werror smoke.c -I../include \
+ *   -L../lib -lstegoeggo_c -o smoke */
 
 #include <stdint.h>
 #include <stdio.h>

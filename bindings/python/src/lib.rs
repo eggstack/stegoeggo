@@ -7,14 +7,14 @@ use std::ops::DerefMut;
 use stegoeggo::verification::VerificationReport as RustVerificationReport;
 use stegoeggo::{
     process_request_bytes, process_request_bytes_with_report, process_request_bytes_with_warnings,
-    verify_image_bytes_report, verify_image_bytes_report_with_limits, AuthenticationMode,
-    DmiValue as RustDmiValue, Error as RustError, EvidenceStrength, HiddenMarkerMode as RustHidden,
+    resource_limits::ResourceLimitsBuilder as RustLimitsBuilder, verify_image_bytes_report,
+    verify_image_bytes_report_with_limits, AuthenticationMode, DmiValue as RustDmiValue,
+    Error as RustError, EvidenceStrength, HiddenMarkerMode as RustHidden,
     ImageOutputFormat as RustFormat, MetadataUpdatePolicy as RustMetadataPolicy,
-    ProcessingOptions as RustProcessingOptions, ProtectionPreset as RustPreset,
+    ProcessingOptions as RustProcessingOptions, ProtectionChannels, ProtectionPreset as RustPreset,
     ProtectionRequest as RustRequest, ProtectionWarning as RustWarning,
-    resource_limits::ResourceLimitsBuilder as RustLimitsBuilder, ResourceLimits as RustLimits,
-    ResourceUsage, RightsNotice as RustRightsNotice, RightsPolicy as RustRightsPolicy,
-    VerificationStatus as RustStatus,
+    ResourceLimits as RustLimits, ResourceUsage, RightsNotice as RustRightsNotice,
+    RightsPolicy as RustRightsPolicy, VerificationStatus as RustStatus,
 };
 
 create_exception!(
@@ -80,12 +80,16 @@ fn map_error(py: Python<'_>, err: RustError) -> PyErr {
         RustError::ImageDecode(_)
         | RustError::ImageEncode(_)
         | RustError::Image(_)
-        | RustError::ImageTruncated(_) => PyErr::new::<EncodeDecodeError, _>(message),
-        RustError::Metadata(_) | RustError::Serialization(_) => {
+        | RustError::ImageTruncated(_)
+        | RustError::Io(_) => PyErr::new::<EncodeDecodeError, _>(message),
+        RustError::Metadata(_) | RustError::Serialization(_) | RustError::Iscc(_) => {
             PyErr::new::<MetadataError, _>(message)
         }
         RustError::Steganography(_) => PyErr::new::<SteganographyError, _>(message),
-        RustError::InsufficientCapacity { required, available } => {
+        RustError::InsufficientCapacity {
+            required,
+            available,
+        } => {
             let exc = PyErr::new::<InsufficientCapacityError, _>(message);
             let _ = exc.value(py).setattr("required", required);
             let _ = exc.value(py).setattr("available", available);
@@ -278,7 +282,9 @@ impl PyDmiValue {
             Self::Allowed => "ALLOWED",
             Self::ProhibitedAiMlTraining => "PROHIBITED_AI_ML_TRAINING",
             Self::ProhibitedGenAiMlTraining => "PROHIBITED_GEN_AI_ML_TRAINING",
-            Self::ProhibitedExceptSearchEngineIndexing => "PROHIBITED_EXCEPT_SEARCH_ENGINE_INDEXING",
+            Self::ProhibitedExceptSearchEngineIndexing => {
+                "PROHIBITED_EXCEPT_SEARCH_ENGINE_INDEXING"
+            }
             Self::Prohibited => "PROHIBITED",
             Self::ProhibitedSeeConstraints => "PROHIBITED_SEE_CONSTRAINTS",
             _ => "UNKNOWN",
@@ -498,6 +504,12 @@ pub enum PyAuthenticationMode {
 impl PyAuthenticationMode {
     #[new]
     fn new() -> Self {
+        Self::None
+    }
+
+    #[classattr]
+    #[allow(non_snake_case)]
+    fn None_() -> Self {
         Self::None
     }
 
@@ -722,11 +734,7 @@ impl PyRightsNotice {
         slf
     }
 
-    fn with_web_statement_of_rights(
-        mut slf: PyRefMut<'_,
-        Self>,
-        s: String,
-    ) -> PyRefMut<'_, Self> {
+    fn with_web_statement_of_rights(mut slf: PyRefMut<'_, Self>, s: String) -> PyRefMut<'_, Self> {
         slf.inner = std::mem::take(&mut slf.inner).with_web_statement_of_rights(s);
         slf
     }
@@ -768,6 +776,11 @@ impl PyRightsNotice {
 
     fn with_dmi(mut slf: PyRefMut<'_, Self>, d: PyDmiValue) -> PyRefMut<'_, Self> {
         slf.inner = std::mem::take(&mut slf.inner).with_dmi(d.into());
+        slf
+    }
+
+    fn with_seed(mut slf: PyRefMut<'_, Self>, seed: u64) -> PyRefMut<'_, Self> {
+        slf.inner = std::mem::take(&mut slf.inner).with_seed(seed);
         slf
     }
 
@@ -882,8 +895,7 @@ impl PyProcessingOptions {
     }
 
     fn with_output_format(
-        mut slf: PyRefMut<'_,
-        Self>,
+        mut slf: PyRefMut<'_, Self>,
         format: PyImageOutputFormat,
     ) -> PyRefMut<'_, Self> {
         slf.inner.output_format = Some(format.into());
@@ -906,8 +918,7 @@ impl PyProcessingOptions {
     }
 
     fn with_metadata_update_policy(
-        mut slf: PyRefMut<'_,
-        Self>,
+        mut slf: PyRefMut<'_, Self>,
         policy: PyMetadataUpdatePolicy,
     ) -> PyRefMut<'_, Self> {
         slf.inner.metadata_update_policy = policy.into();
@@ -919,18 +930,13 @@ impl PyProcessingOptions {
         slf
     }
 
-    fn with_content_hash(
-        mut slf: PyRefMut<'_,
-        Self>,
-        hash: [u8; 4],
-    ) -> PyRefMut<'_, Self> {
+    fn with_content_hash(mut slf: PyRefMut<'_, Self>, hash: [u8; 4]) -> PyRefMut<'_, Self> {
         slf.inner.content_hash = Some(hash);
         slf
     }
 
     fn with_timestamp_override(
-        mut slf: PyRefMut<'_,
-        Self>,
+        mut slf: PyRefMut<'_, Self>,
         timestamp: String,
     ) -> PyRefMut<'_, Self> {
         slf.inner.timestamp_override = Some(timestamp);
@@ -1167,7 +1173,10 @@ impl PyProtectionRequest {
     #[staticmethod]
     fn metadata_only(notice: &PyRightsNotice, policy: PyRightsPolicy) -> Self {
         Self {
-            inner: Some(RustRequest::metadata_only(notice.inner.clone(), policy.into())),
+            inner: Some(RustRequest::metadata_only(
+                notice.inner.clone(),
+                policy.into(),
+            )),
         }
     }
 
@@ -1209,8 +1218,7 @@ impl PyProtectionRequest {
     }
 
     fn with_output_format(
-        mut slf: PyRefMut<'_,
-        Self>,
+        mut slf: PyRefMut<'_, Self>,
         format: PyImageOutputFormat,
     ) -> PyRefMut<'_, Self> {
         let r = slf.inner.take().expect("request initialized");
@@ -1237,8 +1245,7 @@ impl PyProtectionRequest {
     }
 
     fn with_metadata_update_policy(
-        mut slf: PyRefMut<'_,
-        Self>,
+        mut slf: PyRefMut<'_, Self>,
         policy: PyMetadataUpdatePolicy,
     ) -> PyRefMut<'_, Self> {
         let r = slf.inner.take().expect("request initialized");
@@ -1288,6 +1295,28 @@ impl PyProtectionRequest {
         slf
     }
 
+    fn with_hidden_marker_mode<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        mode: &PyHiddenMarkerMode,
+    ) -> PyRefMut<'py, Self> {
+        let r = slf.inner.take().expect("request initialized");
+        let mut channels = r.channels().clone();
+        channels.hidden_marker = mode.inner.clone();
+        slf.inner = Some(with_channels(&r, channels));
+        slf
+    }
+
+    fn with_authentication(
+        mut slf: PyRefMut<'_, Self>,
+        mode: PyAuthenticationMode,
+    ) -> PyRefMut<'_, Self> {
+        let r = slf.inner.take().expect("request initialized");
+        let mut channels = r.channels().clone();
+        channels.authentication = mode.into();
+        slf.inner = Some(with_channels(&r, channels));
+        slf
+    }
+
     fn __repr__(&self) -> String {
         let r = self.inner.as_ref().expect("request initialized");
         format!(
@@ -1299,8 +1328,42 @@ impl PyProtectionRequest {
     }
 
     #[getter]
+    fn rights_metadata_enabled(&self) -> bool {
+        self.inner
+            .as_ref()
+            .expect("request initialized")
+            .channels()
+            .rights_metadata
+    }
+
+    #[getter]
+    fn hidden_marker_mode(&self) -> PyHiddenMarkerMode {
+        self.inner
+            .as_ref()
+            .expect("request initialized")
+            .channels()
+            .hidden_marker
+            .clone()
+            .into()
+    }
+
+    #[getter]
+    fn authentication_mode(&self) -> PyAuthenticationMode {
+        self.inner
+            .as_ref()
+            .expect("request initialized")
+            .channels()
+            .authentication
+            .into()
+    }
+
+    #[getter]
     fn policy(&self) -> PyRightsPolicy {
-        self.inner.as_ref().expect("request initialized").policy().into()
+        self.inner
+            .as_ref()
+            .expect("request initialized")
+            .policy()
+            .into()
     }
 
     #[getter]
@@ -1310,13 +1373,48 @@ impl PyProtectionRequest {
 
     #[getter]
     fn intensity(&self) -> f32 {
-        self.inner.as_ref().expect("request initialized").intensity()
+        self.inner
+            .as_ref()
+            .expect("request initialized")
+            .intensity()
     }
 
     #[getter]
     fn has_mac_key(&self) -> bool {
-        self.inner.as_ref().expect("request initialized").mac_key().is_some()
+        self.inner
+            .as_ref()
+            .expect("request initialized")
+            .mac_key()
+            .is_some()
     }
+
+    #[getter]
+    fn timestamp_override(&self) -> Option<String> {
+        self.inner
+            .as_ref()
+            .expect("request initialized")
+            .timestamp_override()
+            .map(ToString::to_string)
+    }
+}
+
+fn with_channels(request: &RustRequest, channels: ProtectionChannels) -> RustRequest {
+    let mut next = RustRequest::new(request.notice().clone(), request.policy(), channels)
+        .with_processing(request.processing().clone())
+        .with_intensity(request.intensity());
+    if let Some(seed) = request.seed() {
+        next = next.with_seed(seed);
+    }
+    if let Some(legal) = request.legal_metadata() {
+        next = next.with_legal_metadata(legal.clone());
+    }
+    if let Some(key) = request.mac_key() {
+        next = next.with_mac_key(key.to_vec());
+    }
+    if let Some(limits) = request.resource_limits() {
+        next = next.with_resource_limits(limits.clone());
+    }
+    next
 }
 
 fn rust_policy_name(p: RustRightsPolicy) -> &'static str {
@@ -1448,7 +1546,10 @@ impl PyExecutionReport {
 
     #[getter]
     fn resource_usage(&self) -> Option<PyResourceUsage> {
-        self.inner.resource_usage().cloned().map(PyResourceUsage::from)
+        self.inner
+            .resource_usage()
+            .cloned()
+            .map(PyResourceUsage::from)
     }
 
     fn __repr__(&self) -> String {
@@ -1705,6 +1806,11 @@ impl PyVerificationReport {
     }
 
     #[getter]
+    fn license_url(&self) -> Option<String> {
+        opt_string(self.inner.rights().license_url())
+    }
+
+    #[getter]
     fn usage_terms(&self) -> Option<String> {
         opt_string(self.inner.rights().usage_terms())
     }
@@ -1748,12 +1854,10 @@ impl PyVerificationReport {
     }
 
     fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let json = serde_json::to_string(&self.inner).map_err(|e| {
-            PyErr::new::<StegoEggoError, _>(format!("serialization failed: {e}"))
-        })?;
-        let parsed: serde_json::Value = serde_json::from_str(&json).map_err(|e| {
-            PyErr::new::<StegoEggoError, _>(format!("json parse failed: {e}"))
-        })?;
+        let json = serde_json::to_string(&self.inner)
+            .map_err(|e| PyErr::new::<StegoEggoError, _>(format!("serialization failed: {e}")))?;
+        let parsed: serde_json::Value = serde_json::from_str(&json)
+            .map_err(|e| PyErr::new::<StegoEggoError, _>(format!("json parse failed: {e}")))?;
         json_to_pydict(py, &parsed)
     }
 
@@ -1790,7 +1894,10 @@ fn json_to_pydict<'py>(py: Python<'py>, value: &serde_json::Value) -> PyResult<B
     }
 }
 
-fn json_to_pyobject<'py>(py: Python<'py>, value: &serde_json::Value) -> PyResult<Bound<'py, PyAny>> {
+fn json_to_pyobject<'py>(
+    py: Python<'py>,
+    value: &serde_json::Value,
+) -> PyResult<Bound<'py, PyAny>> {
     match value {
         serde_json::Value::Null => Ok(py.None().into_bound(py)),
         serde_json::Value::Bool(b) => {
@@ -1907,14 +2014,20 @@ fn _native_module(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("RightsPolicy", py.get_type::<PyRightsPolicy>())?;
     m.add("DmiValue", py.get_type::<PyDmiValue>())?;
     m.add("ImageOutputFormat", py.get_type::<PyImageOutputFormat>())?;
-    m.add("MetadataUpdatePolicy", py.get_type::<PyMetadataUpdatePolicy>())?;
+    m.add(
+        "MetadataUpdatePolicy",
+        py.get_type::<PyMetadataUpdatePolicy>(),
+    )?;
     m.add("ProtectionPreset", py.get_type::<PyProtectionPreset>())?;
     m.add("AuthenticationMode", py.get_type::<PyAuthenticationMode>())?;
     m.add("HiddenMarkerMode", py.get_type::<PyHiddenMarkerMode>())?;
     m.add("RightsNotice", py.get_type::<PyRightsNotice>())?;
     m.add("ProcessingOptions", py.get_type::<PyProcessingOptions>())?;
     m.add("ResourceLimits", py.get_type::<PyResourceLimits>())?;
-    m.add("ResourceLimitsBuilder", py.get_type::<PyResourceLimitsBuilder>())?;
+    m.add(
+        "ResourceLimitsBuilder",
+        py.get_type::<PyResourceLimitsBuilder>(),
+    )?;
     m.add("ProtectionRequest", py.get_type::<PyProtectionRequest>())?;
     m.add("ProtectionWarning", py.get_type::<PyProtectionWarning>())?;
     m.add("ExecutionReport", py.get_type::<PyExecutionReport>())?;
@@ -1928,7 +2041,10 @@ fn _native_module(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("EncodeDecodeError", py.get_type::<EncodeDecodeError>())?;
     m.add("MetadataError", py.get_type::<MetadataError>())?;
     m.add("SteganographyError", py.get_type::<SteganographyError>())?;
-    m.add("InsufficientCapacityError", py.get_type::<InsufficientCapacityError>())?;
+    m.add(
+        "InsufficientCapacityError",
+        py.get_type::<InsufficientCapacityError>(),
+    )?;
     m.add("VerificationError", py.get_type::<VerificationError>())?;
     m.add("ResourceLimitError", py.get_type::<ResourceLimitError>())?;
 
@@ -1956,7 +2072,11 @@ mod tests {
             assert!(err.is_instance_of::<ResourceLimitError>(py));
             let value = err.value(py);
             assert_eq!(
-                value.getattr("resource").unwrap().extract::<String>().unwrap(),
+                value
+                    .getattr("resource")
+                    .unwrap()
+                    .extract::<String>()
+                    .unwrap(),
                 "carrier"
             );
             assert!(value
@@ -1973,13 +2093,44 @@ mod tests {
     fn structured_limits_keep_prior_projection() {
         Python::initialize();
         Python::attach(|py| {
-            let err = map_error(py, RustError::InputTooLarge { size: 1000, limit: 8 });
+            let err = map_error(
+                py,
+                RustError::InputTooLarge {
+                    size: 1000,
+                    limit: 8,
+                },
+            );
             assert!(err.is_instance_of::<ResourceLimitError>(py));
             let value = err.value(py);
             assert_eq!(
-                value.getattr("resource").unwrap().extract::<String>().unwrap(),
+                value
+                    .getattr("resource")
+                    .unwrap()
+                    .extract::<String>()
+                    .unwrap(),
                 "input_bytes"
             );
+        });
+    }
+
+    #[test]
+    fn error_mapping_preserves_encode_decode_and_metadata_categories() {
+        Python::initialize();
+        Python::attach(|py| {
+            let io_error = map_error(py, RustError::Io(std::io::Error::other("disk failure")));
+            assert!(io_error.is_instance_of::<EncodeDecodeError>(py));
+
+            let serialization = map_error(
+                py,
+                RustError::Serialization(serde_json::from_str::<i32>("not json").unwrap_err()),
+            );
+            assert!(serialization.is_instance_of::<MetadataError>(py));
+
+            let iscc = map_error(
+                py,
+                RustError::Iscc("image code generation failed".to_string()),
+            );
+            assert!(iscc.is_instance_of::<MetadataError>(py));
         });
     }
 }

@@ -104,8 +104,9 @@ in the same subsystem, never amendments.
 - Byte APIs when metadata matters (ADR-0003); output-domain routing
   (ADR-0002); canonical `ProtectionRequest` first, never extend legacy
   builders (ADR-0001).
-- `#![forbid(unsafe_code)]`, no code comments unless asked, 4-space
-  indent, max width 100, `#[must_use]` on builders.
+- `#![forbid(unsafe_code)]`, minimal why-only comments per the comment-style section
+  in `.skills/stegoeggo-conventions/SKILL.md` (guarded by
+  `scripts/check-comment-style.sh`), 4-space indent, max width 100, `#[must_use]` on builders.
 - Specialist checks (external conformance, docs-rs, MSRV package, fuzz,
   deny, semver) are manual — cite only when actually run.
 - Never edit flat `001`–`107` content; never expand required CI without

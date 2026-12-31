@@ -34,11 +34,7 @@ pub struct DetachedManifest {
     pub trust_metadata: Option<TrustMetadata>,
 }
 
-/// Trust metadata for certificate chains and trust policies.
-///
-/// Bounded to prevent unbounded expansion. The library does not
-/// ship an implicit trust store — this metadata is informational
-/// and caller-validated.
+/// Informational trust metadata for certificate chains and trust policies; caller-validated.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TrustMetadata {
     /// Trust model name (e.g., "local", "web-of-trust", "pki").
@@ -96,9 +92,7 @@ impl DetachedManifest {
         }
     }
 
-    /// Add a signature record.
-    ///
-    /// Silently skips if a signature with the same (algorithm, key_id) already exists.
+    /// Add a signature record, skipping duplicates with the same algorithm and key ID.
     #[must_use = "the updated manifest result should be handled"]
     pub fn with_signature(mut self, sig: SignatureRecord) -> crate::Result<Self> {
         let is_dup = self
@@ -117,9 +111,7 @@ impl DetachedManifest {
         Ok(self)
     }
 
-    /// Add a public key entry.
-    ///
-    /// Silently skips if a public key with the same key_id already exists.
+    /// Add a public key entry, skipping duplicates with the same key ID.
     #[must_use = "the updated manifest result should be handled"]
     pub fn with_public_key(mut self, key: PublicKeyEntry) -> crate::Result<Self> {
         let is_dup = self.public_keys.iter().any(|k| k.key_id == key.key_id);
@@ -149,11 +141,7 @@ impl DetachedManifest {
         self
     }
 
-    /// Validate the manifest structure.
-    ///
-    /// Checks for duplicate keys, duplicate signatures, empty key IDs,
-    /// valid hex encodings, correct byte lengths, and that each signature
-    /// references an existing public key.
+    /// Validate manifest structure, returning all detected errors.
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
 
@@ -172,7 +160,6 @@ impl DetachedManifest {
             ));
         }
 
-        // Check for empty key IDs and validate key_bytes hex/length
         for (i, key) in self.public_keys.iter().enumerate() {
             if key.key_id.is_empty() {
                 errors.push(format!("Public key {} has empty key ID", i));
@@ -193,7 +180,6 @@ impl DetachedManifest {
             }
         }
 
-        // Check for duplicate public key IDs
         let mut seen_key_ids = HashSet::new();
         for key in &self.public_keys {
             if !seen_key_ids.insert(&key.key_id) {
@@ -204,7 +190,6 @@ impl DetachedManifest {
             }
         }
 
-        // Validate signatures
         for (i, sig) in self.signatures.iter().enumerate() {
             if sig.key_id.is_empty() {
                 errors.push(format!("Signature {} has empty key ID", i));
@@ -223,7 +208,6 @@ impl DetachedManifest {
                     errors.push(format!("Signature {} has invalid hex: {}", i, e));
                 }
             }
-            // Check that signature has a matching public key
             if !self.public_keys.iter().any(|k| k.key_id == sig.key_id) {
                 errors.push(format!(
                     "Signature {} references unknown key ID {:?}",
@@ -233,7 +217,6 @@ impl DetachedManifest {
             }
         }
 
-        // Check for duplicate signature identities (algorithm + key_id)
         let mut seen_sigs = HashSet::new();
         for sig in &self.signatures {
             let identity = (sig.algorithm.clone(), sig.key_id.clone());
@@ -253,81 +236,10 @@ impl DetachedManifest {
         }
     }
 
-    /// Serialize the manifest to canonical JSON bytes.
-    ///
-    /// Produces deterministic JSON with sorted keys and no whitespace.
-    /// This is used for digest computation. Signing uses the claim-level
-    /// canonical bytes, not the full manifest.
+    /// Serialize to canonical JSON bytes for digesting; signing uses claim canonical bytes.
     pub fn canonical_bytes(&self) -> crate::Result<Vec<u8>> {
         let mut map = serde_json::Map::new();
-        map.insert("claim".into(), {
-            let mut claim_map = serde_json::Map::new();
-            claim_map.insert(
-                "claim_id".into(),
-                serde_json::Value::String(hex::encode(self.claim.claim_id)),
-            );
-            claim_map.insert(
-                "content_code".into(),
-                serde_json::Value::String(self.claim.content_code.clone()),
-            );
-            claim_map.insert(
-                "created_at".into(),
-                serde_json::Value::Number(self.claim.created_at.into()),
-            );
-            claim_map.insert(
-                "file_size".into(),
-                serde_json::Value::Number(self.claim.file_size.into()),
-            );
-            claim_map.insert(
-                "format".into(),
-                serde_json::Value::String(self.claim.format.clone()),
-            );
-            claim_map.insert(
-                "height".into(),
-                serde_json::Value::Number(self.claim.height.into()),
-            );
-            claim_map.insert(
-                "instance_digest".into(),
-                serde_json::Value::String(self.claim.instance_digest.clone()),
-            );
-            claim_map.insert(
-                "issuer_id".into(),
-                serde_json::Value::String(self.claim.issuer_id.clone()),
-            );
-            claim_map.insert(
-                "notice_digest".into(),
-                serde_json::Value::String(self.claim.notice_digest.clone()),
-            );
-            if let Some(ref parent) = self.claim.parent_claim_id {
-                claim_map.insert(
-                    "parent_claim_id".into(),
-                    serde_json::Value::String(parent.clone()),
-                );
-            }
-            claim_map.insert(
-                "rights_policy".into(),
-                serde_json::Value::Number(self.claim.rights_policy.into()),
-            );
-            claim_map.insert(
-                "schema_version".into(),
-                serde_json::Value::Number(self.claim.schema_version.into()),
-            );
-            claim_map.insert(
-                "software".into(),
-                serde_json::Value::String(self.claim.software.clone()),
-            );
-            if let Some(ref uri) = self.claim.statement_uri {
-                claim_map.insert(
-                    "statement_uri".into(),
-                    serde_json::Value::String(uri.clone()),
-                );
-            }
-            claim_map.insert(
-                "width".into(),
-                serde_json::Value::Number(self.claim.width.into()),
-            );
-            serde_json::Value::Object(claim_map)
-        });
+        map.insert("claim".into(), self.claim.canonical_json_value(true));
         map.insert(
             "embedded_reference".into(),
             match &self.embedded_reference {
@@ -432,14 +344,7 @@ impl DetachedManifest {
         Ok(hasher.finalize().into())
     }
 
-    /// Deserialize a manifest from JSON bytes.
-    ///
-    /// Validates bounded resource limits before and after deserialization:
-    /// - Maximum manifest size ([`MAX_MANIFEST_SIZE`])
-    /// - Schema version must be exactly [`MANIFEST_SCHEMA_VERSION`]
-    /// - Maximum signatures ([`MAX_SIGNATURES`])
-    /// - Maximum public keys ([`MAX_PUBLIC_KEYS`])
-    /// - Maximum key ID length ([`MAX_KEY_ID_LEN`])
+    /// Deserialize and validate a manifest from JSON bytes.
     pub fn from_json(bytes: &[u8]) -> Result<Self, crate::Error> {
         if bytes.len() > MAX_MANIFEST_SIZE {
             return Err(crate::Error::Config(format!(
@@ -450,61 +355,10 @@ impl DetachedManifest {
         }
 
         let manifest: Self = serde_json::from_slice(bytes)?;
-
-        if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
-            return Err(crate::Error::Config(format!(
-                "Unsupported manifest schema version {} (expected {})",
-                manifest.schema_version, MANIFEST_SCHEMA_VERSION
-            )));
-        }
-
-        if manifest.signatures.len() > MAX_SIGNATURES {
-            return Err(crate::Error::Config(format!(
-                "Signature count {} exceeds maximum {}",
-                manifest.signatures.len(),
-                MAX_SIGNATURES
-            )));
-        }
-
-        if manifest.public_keys.len() > MAX_PUBLIC_KEYS {
-            return Err(crate::Error::Config(format!(
-                "Public key count {} exceeds maximum {}",
-                manifest.public_keys.len(),
-                MAX_PUBLIC_KEYS
-            )));
-        }
-
-        for key in &manifest.public_keys {
-            if key.key_id.len() > MAX_KEY_ID_LEN {
-                return Err(crate::Error::Config(format!(
-                    "Key ID length {} exceeds maximum {}",
-                    key.key_id.len(),
-                    MAX_KEY_ID_LEN
-                )));
-            }
-        }
-
-        for sig in &manifest.signatures {
-            if sig.key_id.len() > MAX_KEY_ID_LEN {
-                return Err(crate::Error::Config(format!(
-                    "Signature key ID length {} exceeds maximum {}",
-                    sig.key_id.len(),
-                    MAX_KEY_ID_LEN
-                )));
-            }
-        }
-
-        manifest.validate().map_err(|errors| {
-            crate::Error::Config(format!("Manifest validation failed: {}", errors.join("; ")))
-        })?;
-
-        Ok(manifest)
+        validate_loaded_manifest(manifest)
     }
 
-    /// Deserialize a manifest from JSON bytes with explicit resource limits.
-    ///
-    /// Like [`from_json`](Self::from_json), but uses the provided [`ResourceLimits`]
-    /// for the maximum manifest size instead of the hardcoded default.
+    /// Deserialize and validate a manifest using explicit resource limits.
     pub fn from_json_with_limits(
         bytes: &[u8],
         limits: &ResourceLimits,
@@ -518,54 +372,223 @@ impl DetachedManifest {
         }
 
         let manifest: Self = serde_json::from_slice(bytes)?;
+        validate_loaded_manifest(manifest)
+    }
+}
 
-        if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
+fn validate_loaded_manifest(manifest: DetachedManifest) -> Result<DetachedManifest, crate::Error> {
+    if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
+        return Err(crate::Error::Config(format!(
+            "Unsupported manifest schema version {} (expected {})",
+            manifest.schema_version, MANIFEST_SCHEMA_VERSION
+        )));
+    }
+
+    if manifest.signatures.len() > MAX_SIGNATURES {
+        return Err(crate::Error::Config(format!(
+            "Signature count {} exceeds maximum {}",
+            manifest.signatures.len(),
+            MAX_SIGNATURES
+        )));
+    }
+
+    if manifest.public_keys.len() > MAX_PUBLIC_KEYS {
+        return Err(crate::Error::Config(format!(
+            "Public key count {} exceeds maximum {}",
+            manifest.public_keys.len(),
+            MAX_PUBLIC_KEYS
+        )));
+    }
+
+    for key in &manifest.public_keys {
+        if key.key_id.len() > MAX_KEY_ID_LEN {
             return Err(crate::Error::Config(format!(
-                "Unsupported manifest schema version {} (expected {})",
-                manifest.schema_version, MANIFEST_SCHEMA_VERSION
+                "Key ID length {} exceeds maximum {}",
+                key.key_id.len(),
+                MAX_KEY_ID_LEN
             )));
         }
+    }
 
-        if manifest.signatures.len() > MAX_SIGNATURES {
+    for sig in &manifest.signatures {
+        if sig.key_id.len() > MAX_KEY_ID_LEN {
             return Err(crate::Error::Config(format!(
-                "Signature count {} exceeds maximum {}",
-                manifest.signatures.len(),
-                MAX_SIGNATURES
+                "Signature key ID length {} exceeds maximum {}",
+                sig.key_id.len(),
+                MAX_KEY_ID_LEN
             )));
         }
+    }
 
-        if manifest.public_keys.len() > MAX_PUBLIC_KEYS {
-            return Err(crate::Error::Config(format!(
-                "Public key count {} exceeds maximum {}",
-                manifest.public_keys.len(),
-                MAX_PUBLIC_KEYS
-            )));
+    manifest.validate().map_err(|errors| {
+        crate::Error::Config(format!("Manifest validation failed: {}", errors.join("; ")))
+    })?;
+
+    Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixed_claim() -> ProvenanceClaim {
+        let mut claim = ProvenanceClaim::new(1)
+            .with_content_code("iscc:test".to_string())
+            .with_creation_time(1000)
+            .with_source_facts("jpeg", 640, 480, 1024)
+            .with_issuer_id("issuer".to_string())
+            .with_notice_digest_raw("sha256:def".to_string())
+            .with_instance_digest_raw("sha256:abc".to_string())
+            .with_software("test/1.0")
+            .with_parent_claim("parent".to_string())
+            .with_statement_uri("https://example.com/license");
+        claim.claim_id = [0xAB; 16];
+        claim
+    }
+
+    fn fixed_manifest() -> DetachedManifest {
+        DetachedManifest::new(fixed_claim())
+    }
+
+    fn assert_rejected_by_both(json: &[u8], expected: &str) {
+        let err = DetachedManifest::from_json(json).unwrap_err();
+        assert!(
+            err.to_string().contains(expected),
+            "from_json error did not contain {expected:?}: {err}"
+        );
+        let limits = ResourceLimits::default();
+        let err = DetachedManifest::from_json_with_limits(json, &limits).unwrap_err();
+        assert!(
+            err.to_string().contains(expected),
+            "from_json_with_limits error did not contain {expected:?}: {err}"
+        );
+    }
+
+    #[test]
+    fn canonical_bytes_golden_includes_hex_claim_id() {
+        let manifest = fixed_manifest();
+        let expected = concat!(
+            r#"{"claim":{"claim_id":"abababababababababababababababab","#,
+            r#""content_code":"iscc:test","created_at":1000,"file_size":1024,"#,
+            r#""format":"jpeg","height":480,"instance_digest":"sha256:abc","#,
+            r#""issuer_id":"issuer","notice_digest":"sha256:def","#,
+            r#""parent_claim_id":"parent","rights_policy":1,"schema_version":1,"#,
+            r#""software":"test/1.0","statement_uri":"https://example.com/license","#,
+            r#""width":640},"embedded_reference":null,"public_keys":[],"#,
+            r#""schema_version":1,"signatures":[]}"#
+        );
+        assert_eq!(
+            String::from_utf8(manifest.canonical_bytes().unwrap()).unwrap(),
+            expected
+        );
+        let parsed = DetachedManifest::from_json(expected.as_bytes()).unwrap();
+        assert_eq!(
+            parsed.claim.canonical_bytes(),
+            manifest.claim.canonical_bytes()
+        );
+    }
+
+    #[cfg(feature = "signatures")]
+    #[test]
+    fn manifest_signature_roundtrip_verifies_claim_canonical_bytes() {
+        use crate::signing::{SignatureResult, SigningKey};
+
+        let signing_key = SigningKey::generate().unwrap();
+        let claim = fixed_claim();
+        let signature = signing_key.sign(&claim.canonical_bytes());
+        let vk = signing_key.verifying_key();
+        let manifest = DetachedManifest::new(claim)
+            .with_signature(SignatureRecord {
+                algorithm: "ed25519".to_string(),
+                key_id: vk.key_id().to_vec(),
+                signature: hex::encode(&signature),
+            })
+            .unwrap()
+            .with_public_key(PublicKeyEntry {
+                key_id: vk.key_id().to_vec(),
+                algorithm: "ed25519".to_string(),
+                key_bytes: hex::encode(vk.as_bytes()),
+            })
+            .unwrap();
+
+        manifest.validate().unwrap();
+        let parsed = DetachedManifest::from_json(&manifest.canonical_bytes().unwrap()).unwrap();
+        let sig_bytes = hex::decode(&parsed.signatures[0].signature).unwrap();
+        assert_eq!(
+            vk.verify(&parsed.claim.canonical_bytes(), &sig_bytes),
+            SignatureResult::Valid
+        );
+        assert_ne!(
+            parsed.claim.canonical_json_value(false),
+            parsed.claim.canonical_json_value(true)
+        );
+    }
+
+    #[test]
+    fn malformed_json_rejected_by_both_entry_points() {
+        let bytes = b"{\"schema_version\":";
+        assert!(DetachedManifest::from_json(bytes).is_err());
+        let limits = ResourceLimits::default();
+        assert!(DetachedManifest::from_json_with_limits(bytes, &limits).is_err());
+    }
+
+    #[test]
+    fn unsupported_schema_rejected_by_both_entry_points() {
+        let mut manifest = fixed_manifest();
+        manifest.schema_version = 2;
+        let json = serde_json::to_vec(&manifest).unwrap();
+        assert_rejected_by_both(&json, "Unsupported manifest schema version 2 (expected 1)");
+    }
+
+    #[test]
+    fn too_many_signatures_rejected_by_both_entry_points() {
+        let mut manifest = fixed_manifest();
+        for i in 0..=MAX_SIGNATURES {
+            manifest.signatures.push(SignatureRecord {
+                algorithm: "ed25519".to_string(),
+                key_id: vec![i as u8],
+                signature: "00".repeat(64),
+            });
         }
+        let json = serde_json::to_vec(&manifest).unwrap();
+        assert_rejected_by_both(&json, "Signature count 17 exceeds maximum 16");
+    }
 
-        for key in &manifest.public_keys {
-            if key.key_id.len() > MAX_KEY_ID_LEN {
-                return Err(crate::Error::Config(format!(
-                    "Key ID length {} exceeds maximum {}",
-                    key.key_id.len(),
-                    MAX_KEY_ID_LEN
-                )));
-            }
+    #[test]
+    fn too_many_public_keys_rejected_by_both_entry_points() {
+        let mut manifest = fixed_manifest();
+        for i in 0..=MAX_PUBLIC_KEYS {
+            manifest.public_keys.push(PublicKeyEntry {
+                key_id: vec![i as u8],
+                algorithm: "ed25519".to_string(),
+                key_bytes: "00".repeat(32),
+            });
         }
+        let json = serde_json::to_vec(&manifest).unwrap();
+        assert_rejected_by_both(&json, "Public key count 17 exceeds maximum 16");
+    }
 
-        for sig in &manifest.signatures {
-            if sig.key_id.len() > MAX_KEY_ID_LEN {
-                return Err(crate::Error::Config(format!(
-                    "Signature key ID length {} exceeds maximum {}",
-                    sig.key_id.len(),
-                    MAX_KEY_ID_LEN
-                )));
-            }
-        }
+    #[test]
+    fn oversized_public_key_id_rejected_by_both_entry_points() {
+        let mut manifest = fixed_manifest();
+        manifest.public_keys.push(PublicKeyEntry {
+            key_id: vec![0xAA; MAX_KEY_ID_LEN + 1],
+            algorithm: "ed25519".to_string(),
+            key_bytes: "00".repeat(32),
+        });
+        let json = serde_json::to_vec(&manifest).unwrap();
+        assert_rejected_by_both(&json, "Key ID length 65 exceeds maximum 64");
+    }
 
-        manifest.validate().map_err(|errors| {
-            crate::Error::Config(format!("Manifest validation failed: {}", errors.join("; ")))
-        })?;
-
-        Ok(manifest)
+    #[test]
+    fn oversized_signature_key_id_rejected_by_both_entry_points() {
+        let mut manifest = fixed_manifest();
+        manifest.signatures.push(SignatureRecord {
+            algorithm: "ed25519".to_string(),
+            key_id: vec![0xAA; MAX_KEY_ID_LEN + 1],
+            signature: "00".repeat(64),
+        });
+        let json = serde_json::to_vec(&manifest).unwrap();
+        assert_rejected_by_both(&json, "Signature key ID length 65 exceeds maximum 64");
     }
 }

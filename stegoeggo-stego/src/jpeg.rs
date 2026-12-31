@@ -1,76 +1,4 @@
-//! Public encoded-JPEG DCT steganography carrier.
-//!
-//! Application-neutral embed/extract and capacity API on top of the
-//! crate-internal mechanics in `crate::jpeg_transcoder`. The header
-//! parser, coefficient map, Huffman state, and F5 implementation are
-//! private; only operation-level public helpers are exposed here.
-//!
-//! # Capacity units
-//!
-//! Capacity is reported in **eligible AC coefficients with `|coef| >= 2`
-//! after canonicalization** across all components. The DC coefficient,
-//! zero-valued AC coefficients, and AC coefficients with `|coef| == 1`
-//! are not carriers.
-//!
-//! # Strict vs best-effort embedding
-//!
-//! - **Strict** ([`embed_strict`], [`embed_framed_strict`]) — the requested
-//!   redundancy must fit exactly. Insufficient capacity returns
-//!   [`StegoError::InsufficientCapacity`] without emitting carrier output,
-//!   lowering redundancy, or degrading to a seed hint.
-//! - **Best-effort** ([`embed_best_effort`], [`embed_framed_best_effort`])
-//!   — explicitly named generic semantics: automatically selects the
-//!   largest feasible redundancy up to the configured value, and emits a
-//!   quantization-table seed-hint carrier with `embedded == false` when no
-//!   payload fits. [`embed`] and [`embed_framed`] are byte-identical
-//!   compatibility names for the same behavior. Prefer the strict
-//!   operations for new callers needing exact redundancy; the best-effort
-//!   operations preserve the established StegoEggo application behavior.
-//!
-//! Seed hints ([`embed_seed_hint`]) are transactional: success implies the
-//! complete 96-bit hint is recoverable by [`extract_seed_hint`], and short
-//! quantization tables return [`StegoError::InsufficientCapacity`] instead
-//! of an unrecoverable partial hint. Payload embedding paths attempt the
-//! seed hint on a best-effort basis and never fail an otherwise successful
-//! payload embed when the hint does not fit.
-//!
-//! # Raw vs framed vs tiled
-//!
-//! - **Raw** ([`embed`], [`extract`]) — caller-supplied payload length and
-//!   the `actual_redundancy` returned by the embed report. Use when the
-//!   caller wants explicit control of redundancy.
-//! - **Framed** ([`embed_framed`], [`extract_framed`]) — wraps the payload
-//!   in a self-describing header with a CRC32 and recovers without caller
-//!   knowledge of the original payload length or the actual redundancy
-//!   used at embed time. Extract probes the configured redundancy down
-//!   to 1.
-//! - **Tiled** ([`embed_tiled`], [`extract_tiled`], [`embed_tiled_framed`],
-//!   [`extract_tiled_framed`]) — spatial/crop-oriented repetition: the full
-//!   payload is embedded in each tile's DCT blocks with redundancy 1 and a
-//!   deterministic tile-local seed. Recovery is explicitly bounded by
-//!   `max_origins` and decodes supported coefficients once per operation.
-//!
-//! # Supported JPEG subset
-//!
-//! Only **8-bit, sequential, single-scan, Huffman-coded** JPEGs with up to
-//! 4 components and supported sampling factors are embeddable. Progressive,
-//! arithmetic, multi-scan, restart-interval, and other unsupported inputs
-//! are rejected by [`probe_support`] and return
-//! [`StegoError::UnsupportedJpeg`]; only the seed hint may be embedded
-//! in those inputs.
-//!
-//! # Resource limits
-//!
-//! Legacy 0.x one-shot operations preserve the historical JPEG input and
-//! dimension domain, subject to the existing JPEG segment, frame, and tiled
-//! structural bounds. Use explicit `*_with_limits` variants to apply
-//! [`crate::CarrierLimits`] to untrusted input.
-//!
-//! # Container preservation
-//!
-//! Successful embedding uses the original-JPEG byte-preserving encode
-//! path, so APP2, APP13, APP14, COM, and unknown marker segments survive
-//! byte-for-byte.
+//! Encoded-JPEG DCT carrier with strict/best-effort F5 embedding, tiled redundancy-1 copies, and a quantization-table seed hint.
 
 use crate::error::{JpegUnsupportedReason, StegoError};
 use crate::jpeg_transcoder::{DctStegoF5, JpegHeader, JpegTranscoder, TranscoderError};
@@ -120,10 +48,7 @@ pub fn inspect(
     inspect_header(jpeg_bytes, &limits, true)
 }
 
-/// Inspect a JPEG header under a carrier-owned [`crate::CarrierLimits`].
-///
-/// Shares the bounded header path with the carrier decode plumbing; segment
-/// limit failures map to [`StegoError::ResourceLimitExceeded`].
+/// Inspect a JPEG header under [`crate::CarrierLimits`]; limit failures map to [`StegoError::ResourceLimitExceeded`].
 pub fn inspect_with_limits(
     jpeg_bytes: &[u8],
     limits: &crate::CarrierLimits,
@@ -138,13 +63,11 @@ fn inspect_header(
 ) -> std::result::Result<JpegInfo, StegoError> {
     limits.check_input_bytes(jpeg_bytes.len())?;
     let header =
-        JpegHeader::parse_with_limits(jpeg_bytes, &limits.parse_limits()).map_err(|e| {
-            let message = e.to_string();
-            if !legacy_error_mapping && message.contains("exceeds limit") {
+        JpegHeader::parse_with_limits(jpeg_bytes, &limits.parse_limits()).map_err(|e| match e {
+            TranscoderError::LimitExceeded(message) if !legacy_error_mapping => {
                 StegoError::ResourceLimitExceeded(message)
-            } else {
-                StegoError::MalformedInput(message)
             }
+            other => StegoError::MalformedInput(other.to_string()),
         })?;
     limits.check_dimensions(header.width as u32, header.height as u32)?;
     Ok(JpegInfo {
@@ -268,13 +191,11 @@ fn decode_supported_carrier_profile(
         jpeg_bytes,
         &limits.parse_limits(),
     )
-    .map_err(|e| {
-        let message = e.to_string();
-        if !legacy_error_mapping && message.contains("exceeds limit") {
+    .map_err(|e| match e {
+        TranscoderError::LimitExceeded(message) if !legacy_error_mapping => {
             StegoError::ResourceLimitExceeded(message)
-        } else {
-            StegoError::MalformedInput(message)
         }
+        other => StegoError::MalformedInput(other.to_string()),
     })?;
     let (header, coefficients) = match decoded {
         crate::jpeg_transcoder::CoefficientDecode::Supported {
@@ -591,25 +512,7 @@ fn reassemble_jpeg_with_qtables(
     Ok(output)
 }
 
-/// Configuration for JPEG DCT carrier operations.
-///
-/// Controls the seed and redundancy for F5-style DCT coefficient
-/// embedding and extraction.
-///
-/// Use [`JpegConfig::new`] for compile-time-valid values and
-/// [`JpegConfig::try_new`] / [`JpegConfig::try_with_redundancy`] when the
-/// redundancy comes from untrusted input (configuration files, CLI parsing,
-/// network requests, etc.).
-///
-/// # Examples
-///
-/// ```rust
-/// use stegoeggo_stego::jpeg::JpegConfig;
-///
-/// let config = JpegConfig::new(42);
-/// assert_eq!(config.seed(), 42);
-/// assert_eq!(config.redundancy(), 3);
-/// ```
+/// Configuration for JPEG DCT carrier operations (seed and redundancy).
 #[derive(Debug, Clone)]
 pub struct JpegConfig {
     seed: u64,
@@ -626,41 +529,13 @@ impl JpegConfig {
         }
     }
 
-    /// Fallible constructor that validates the redundancy up front.
-    ///
-    /// Use this when the redundancy value comes from untrusted input. Returns
-    /// [`StegoError::InvalidConfig`] if `redundancy` is outside `1..=10`.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use stegoeggo_stego::jpeg::JpegConfig;
-    ///
-    /// let config = JpegConfig::try_new(42, 3)?;
-    /// assert_eq!(config.redundancy(), 3);
-    /// # Ok::<_, stegoeggo_stego::StegoError>(())
-    /// ```
+    /// Fallible constructor rejecting redundancy outside `1..=10`.
     pub fn try_new(seed: u64, redundancy: usize) -> Result<Self, StegoError> {
         crate::constants::validate_redundancy(redundancy)?;
         Ok(Self { seed, redundancy })
     }
 
     /// Infallible constructor from a validated [`Redundancy`](crate::Redundancy).
-    ///
-    /// This is the recommended configuration primitive for runtime values:
-    /// validation happens once in [`Redundancy::from_usize`](crate::Redundancy::from_usize)
-    /// with identical semantics in every build profile.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use stegoeggo_stego::jpeg::JpegConfig;
-    /// use stegoeggo_stego::Redundancy;
-    ///
-    /// let config = JpegConfig::from_redundancy(42, Redundancy::new(3)?);
-    /// assert_eq!(config.redundancy(), 3);
-    /// # Ok::<_, stegoeggo_stego::StegoError>(())
-    /// ```
     #[must_use]
     pub fn from_redundancy(seed: u64, redundancy: crate::Redundancy) -> Self {
         Self {
@@ -669,15 +544,7 @@ impl JpegConfig {
         }
     }
 
-    /// Set the redundancy level (1–10). Higher redundancy increases
-    /// robustness at the cost of reduced capacity.
-    ///
-    /// Compatibility builder for compile-time-constant values. Out-of-range
-    /// values are clamped to `1..=10` in all profiles; prefer
-    /// [`JpegConfig::try_with_redundancy`](Self::try_with_redundancy) or
-    /// [`JpegConfig::with_redundancy_value`](Self::with_redundancy_value)
-    /// when the value is not statically known to be in `1..=10` (for example
-    /// values from configuration files, CLI flags, or network payloads).
+    /// Set redundancy, clamping out-of-range values; prefer validated setters for runtime values.
     #[must_use]
     pub fn with_redundancy(mut self, redundancy: usize) -> Self {
         if !(1..=10).contains(&redundancy) {
@@ -688,22 +555,7 @@ impl JpegConfig {
         self
     }
 
-    /// Fallible variant of [`with_redundancy`](Self::with_redundancy).
-    ///
-    /// Returns [`StegoError::InvalidConfig`] if `redundancy` is outside
-    /// `1..=10`. Prefer this over [`with_redundancy`](Self::with_redundancy)
-    /// when the value is derived from runtime configuration.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use stegoeggo_stego::jpeg::JpegConfig;
-    ///
-    /// let user_redundancy: usize = 99;
-    /// let result = JpegConfig::new(42).try_with_redundancy(user_redundancy);
-    /// assert!(result.is_err());
-    /// # Ok::<_, stegoeggo_stego::StegoError>(())
-    /// ```
+    /// Fallible [`with_redundancy`](Self::with_redundancy), rejecting values outside `1..=10`.
     pub fn try_with_redundancy(mut self, redundancy: usize) -> Result<Self, StegoError> {
         crate::constants::validate_redundancy(redundancy)?;
         self.redundancy = redundancy;
@@ -711,19 +563,6 @@ impl JpegConfig {
     }
 
     /// Infallible setter from a validated [`Redundancy`](crate::Redundancy).
-    ///
-    /// Recommended over [`with_redundancy`](Self::with_redundancy) for
-    /// runtime values: the contract is identical in every build profile.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use stegoeggo_stego::jpeg::JpegConfig;
-    /// use stegoeggo_stego::Redundancy;
-    ///
-    /// let config = JpegConfig::new(42).with_redundancy_value(Redundancy::MIN);
-    /// assert_eq!(config.redundancy(), 1);
-    /// ```
     #[must_use]
     pub fn with_redundancy_value(mut self, redundancy: crate::Redundancy) -> Self {
         self.redundancy = redundancy.get_usize();
@@ -749,7 +588,7 @@ impl JpegConfig {
     }
 }
 
-/// Classification of JPEG DCT support for a given JPEG input.
+/// DCT support classification for a JPEG input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JpegSupport {
     /// DCT embedding is supported.
@@ -758,27 +597,7 @@ pub enum JpegSupport {
     Unsupported(JpegUnsupportedReason),
 }
 
-/// Probe whether a JPEG is supported for DCT embedding.
-///
-/// Checks header properties, scan structure, and entropy coding to
-/// determine if F5-style DCT coefficient embedding is possible.
-///
-/// # Errors
-///
-/// Returns [`StegoError::MalformedInput`] if the JPEG header cannot be parsed.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// let jpeg_bytes = std::fs::read("photo.jpg").unwrap();
-/// let support = stegoeggo_stego::jpeg::probe_support(&jpeg_bytes).unwrap();
-/// match support {
-///     stegoeggo_stego::jpeg::JpegSupport::Supported => println!("DCT embedding available"),
-///     stegoeggo_stego::jpeg::JpegSupport::Unsupported(reason) => {
-///         println!("DCT not supported: {reason}")
-///     }
-/// }
-/// ```
+/// Probe whether a JPEG is supported for DCT embedding; malformed headers return `MalformedInput`.
 pub fn probe_support(jpeg_bytes: &[u8]) -> std::result::Result<JpegSupport, StegoError> {
     probe_support_profile(
         jpeg_bytes,
@@ -787,10 +606,7 @@ pub fn probe_support(jpeg_bytes: &[u8]) -> std::result::Result<JpegSupport, Steg
     )
 }
 
-/// Probe DCT support under a carrier-owned [`crate::CarrierLimits`].
-///
-/// Bounds input bytes, JPEG segments, and decoded dimensions before
-/// classification; otherwise identical to [`probe_support`].
+/// Probe DCT support under [`crate::CarrierLimits`], bounding input, segments, and dimensions first.
 pub fn probe_support_with_limits(
     jpeg_bytes: &[u8],
     limits: &crate::CarrierLimits,
@@ -809,13 +625,11 @@ fn probe_support_profile(
     limits.check_input_bytes(jpeg_bytes.len())?;
 
     let header =
-        JpegHeader::parse_with_limits(jpeg_bytes, &limits.parse_limits()).map_err(|e| {
-            let message = e.to_string();
-            if !legacy_error_mapping && message.contains("exceeds limit") {
+        JpegHeader::parse_with_limits(jpeg_bytes, &limits.parse_limits()).map_err(|e| match e {
+            TranscoderError::LimitExceeded(message) if !legacy_error_mapping => {
                 StegoError::ResourceLimitExceeded(message)
-            } else {
-                StegoError::MalformedInput(message)
             }
+            other => StegoError::MalformedInput(other.to_string()),
         })?;
     limits.check_dimensions(header.width as u32, header.height as u32)?;
 
@@ -866,33 +680,7 @@ fn map_unsupported_reason(
     }
 }
 
-/// Query the available DCT capacity for a JPEG.
-///
-/// Returns a [`CapacityReport`](super::CapacityReport) indicating how many
-/// payload bytes can be embedded with the given configuration. Capacity is
-/// measured in eligible AC coefficients with `|coef| >= 2` after
-/// canonicalization (available) and the required number for the given
-/// payload at the configured redundancy (required).
-///
-/// # Arguments
-///
-/// * `jpeg_bytes` — Encoded JPEG data.
-/// * `payload_len` — Desired payload length in bytes.
-/// * `config` — JPEG DCT carrier configuration.
-///
-/// # Errors
-///
-/// Returns [`StegoError::MalformedInput`] if the JPEG cannot be parsed.
-/// Returns [`StegoError::UnsupportedJpeg`] if DCT embedding is not possible.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// let jpeg_bytes = std::fs::read("photo.jpg").unwrap();
-/// let config = stegoeggo_stego::jpeg::JpegConfig::new(42);
-/// let report = stegoeggo_stego::jpeg::capacity(&jpeg_bytes, 100, &config).unwrap();
-/// assert!(report.is_sufficient());
-/// ```
+/// Query available DCT capacity in eligible AC coefficients (`|coef| >= 2`); parse failures and unsupported JPEGs return errors.
 pub fn capacity(
     jpeg_bytes: &[u8],
     payload_len: usize,
@@ -907,10 +695,7 @@ pub fn capacity(
     })
 }
 
-/// Query DCT capacity under a carrier-owned [`crate::CarrierLimits`].
-///
-/// Bounds input bytes, JPEG segments, and decoded dimensions before
-/// coefficient work; otherwise identical to [`capacity`].
+/// Query DCT capacity under [`crate::CarrierLimits`], bounding input, segments, and dimensions first.
 pub fn capacity_with_limits(
     jpeg_bytes: &[u8],
     payload_len: usize,
@@ -926,43 +711,7 @@ pub fn capacity_with_limits(
     })
 }
 
-/// Embed arbitrary bytes into a JPEG using F5-style DCT coefficient
-/// modification.
-///
-/// Compatibility name for [`embed_best_effort`]: best-effort behavior that
-/// automatically selects the largest feasible redundancy up to the
-/// configured value, and emits a quantization-table seed-hint carrier with
-/// `embedded == false` when no payload fits. The seed hint is attempted on
-/// a best-effort basis and a short quantization table never fails an
-/// otherwise successful payload embed. New code should call
-/// [`embed_best_effort`] for explicit best-effort semantics or
-/// [`embed_strict`] when the requested redundancy must hold exactly.
-///
-/// Returns an [`EmbedReport`](super::EmbedReport) with the output JPEG
-/// bytes and capacity information. Uses the container-preserving encoding
-/// path that maintains APP2, APP13, APP14, COM, and other unrelated
-/// segments byte-for-byte.
-///
-/// # Arguments
-///
-/// * `jpeg_bytes` — Encoded JPEG data (must be a supported structure).
-/// * `payload` — Arbitrary bytes to embed.
-/// * `config` — JPEG DCT carrier configuration.
-///
-/// # Errors
-///
-/// Returns [`StegoError::MalformedInput`] if the JPEG cannot be parsed.
-/// Returns [`StegoError::UnsupportedJpeg`] if DCT embedding is not possible.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// let jpeg_bytes = std::fs::read("photo.jpg").unwrap();
-/// let config = stegoeggo_stego::jpeg::JpegConfig::new(42);
-/// let report = stegoeggo_stego::jpeg::embed(&jpeg_bytes, b"secret", &config).unwrap();
-/// assert!(report.embedded);
-/// std::fs::write("output.jpg", &report.output).unwrap();
-/// ```
+/// Compatibility name for [`embed_best_effort`], selecting the largest feasible redundancy or emitting a seed-hint carrier.
 pub fn embed(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -977,11 +726,7 @@ pub fn embed(
     )
 }
 
-/// Embed with explicit best-effort semantics under a carrier-owned
-/// [`crate::CarrierLimits`].
-///
-/// Bounds input bytes, JPEG segments, and decoded dimensions before
-/// coefficient work; otherwise identical to [`embed_best_effort`].
+/// Best-effort embed under [`crate::CarrierLimits`], bounding input, segments, and dimensions first.
 pub fn embed_best_effort_with_limits(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1065,23 +810,7 @@ fn embed_best_effort_with_profile(
     })
 }
 
-/// Embed arbitrary bytes into a JPEG with explicit best-effort semantics.
-///
-/// Canonical explicit name for the historical best-effort behavior also
-/// exposed as [`embed`] for compatibility: automatically selects the
-/// largest feasible redundancy up to the configured value, and emits a
-/// quantization-table seed-hint carrier with `embedded == false` when no
-/// payload fits. Delegates directly to [`embed`]; there is no second
-/// best-effort implementation.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// let jpeg_bytes = std::fs::read("photo.jpg").unwrap();
-/// let config = stegoeggo_stego::jpeg::JpegConfig::new(42);
-/// let report = stegoeggo_stego::jpeg::embed_best_effort(&jpeg_bytes, b"secret", &config).unwrap();
-/// assert!(report.is_embedded());
-/// ```
+/// Best-effort embed selecting the largest feasible redundancy, else emitting a seed-hint carrier with `embedded == false`.
 pub fn embed_best_effort(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1090,38 +819,7 @@ pub fn embed_best_effort(
     embed(jpeg_bytes, payload, config)
 }
 
-/// Embed arbitrary bytes into a JPEG at exactly the requested redundancy.
-///
-/// Strict carrier semantics: either the payload is embedded at the
-/// configured redundancy, or [`StegoError::InsufficientCapacity`] is
-/// returned without emitting carrier output. Redundancy is never lowered
-/// silently and no seed-only degradation is applied. An empty payload is
-/// rejected with [`StegoError::InvalidConfig`].
-///
-/// A successful payload embed still stores the quantization-table seed
-/// hint used by seed discovery, attempted on a best-effort basis: a short
-/// quantization table never fails an otherwise successful strict embed.
-///
-/// # Errors
-///
-/// Returns [`StegoError::MalformedInput`] if the JPEG cannot be parsed.
-/// Returns [`StegoError::UnsupportedJpeg`] if DCT embedding is not possible.
-/// Returns [`StegoError::InsufficientCapacity`] when the payload does not
-/// fit at the requested redundancy.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// let jpeg_bytes = std::fs::read("photo.jpg").unwrap();
-/// let config = stegoeggo_stego::jpeg::JpegConfig::new(42);
-/// match stegoeggo_stego::jpeg::embed_strict(&jpeg_bytes, b"secret", &config) {
-///     Ok(report) => std::fs::write("output.jpg", &report.output).unwrap(),
-///     Err(stegoeggo_stego::StegoError::InsufficientCapacity { required, available }) => {
-///         println!("need {required}, have {available}");
-///     }
-///     Err(other) => panic!("{other}"),
-/// }
-/// ```
+/// Embed at exactly the requested redundancy, never lowering it or emitting a seed-only carrier; insufficient capacity returns `InsufficientCapacity` and empty payloads return `InvalidConfig`.
 pub fn embed_strict(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1136,27 +834,14 @@ pub fn embed_strict(
     )
 }
 
-/// Strict-embed at exactly the requested redundancy under a carrier-owned
-/// [`crate::CarrierLimits`].
-///
-/// Bounds input bytes, JPEG segments, and decoded dimensions before
-/// coefficient work; otherwise identical to [`embed_strict`], including no
-/// output on insufficient capacity.
+/// Strict embed under [`crate::CarrierLimits`], bounding input, segments, and dimensions first.
 pub fn embed_strict_with_limits(
     jpeg_bytes: &[u8],
     payload: &[u8],
     config: &JpegConfig,
     limits: &crate::CarrierLimits,
 ) -> std::result::Result<super::EmbedReport, StegoError> {
-    crate::constants::validate_redundancy(config.redundancy())?;
-    if payload.is_empty() {
-        return Err(StegoError::InvalidConfig(
-            "strict JPEG embedding requires a non-empty payload".to_string(),
-        ));
-    }
-    checked_required_capacity(payload.len(), config.redundancy())?;
-    let decoded = decode_supported_carrier_with_limits(jpeg_bytes, limits)?;
-    embed_strict_from_decoded(&decoded, jpeg_bytes, payload, config)
+    embed_strict_with_profile(jpeg_bytes, payload, config, limits, false)
 }
 
 fn embed_strict_with_profile(
@@ -1228,23 +913,7 @@ pub(crate) fn embed_strict_from_decoded(
     })
 }
 
-/// Embed a self-describing framed payload into a supported JPEG.
-///
-/// Compatibility name for [`embed_framed_best_effort`]: the frame is encoded
-/// with [`crate::frame::encode`] and then embedded using the best-effort
-/// JPEG DCT carrier. The returned report's `payload_bytes` includes the
-/// frame header and CRC overhead because those bytes are placed in the
-/// carrier. New code should call [`embed_framed_best_effort`] for explicit
-/// best-effort semantics or [`embed_framed_strict`] for exact redundancy.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// let jpeg_bytes = std::fs::read("photo.jpg").unwrap();
-/// let config = stegoeggo_stego::jpeg::JpegConfig::new(42);
-/// let report = stegoeggo_stego::jpeg::embed_framed(&jpeg_bytes, b"payload", &config).unwrap();
-/// std::fs::write("output.jpg", &report.output).unwrap();
-/// ```
+/// Embed a self-describing framed payload; compatibility name for [`embed_framed_best_effort`], with `payload_bytes` including frame overhead.
 pub fn embed_framed(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1254,20 +923,7 @@ pub fn embed_framed(
     embed(jpeg_bytes, &framed, config)
 }
 
-/// Embed a self-describing framed payload with explicit best-effort semantics.
-///
-/// Canonical explicit name for the behavior also exposed as [`embed_framed`]
-/// for compatibility. Delegates directly to [`embed_framed`]; there is no
-/// second best-effort implementation.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// let jpeg_bytes = std::fs::read("photo.jpg").unwrap();
-/// let config = stegoeggo_stego::jpeg::JpegConfig::new(42);
-/// let report = stegoeggo_stego::jpeg::embed_framed_best_effort(&jpeg_bytes, b"payload", &config).unwrap();
-/// assert!(report.is_embedded());
-/// ```
+/// Embed a framed payload using best-effort semantics; canonical name for the behavior also exposed as [`embed_framed`].
 pub fn embed_framed_best_effort(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1276,11 +932,7 @@ pub fn embed_framed_best_effort(
     embed_framed(jpeg_bytes, payload, config)
 }
 
-/// Framed explicit best-effort embed under a carrier-owned
-/// [`crate::CarrierLimits`].
-///
-/// Bounds the framed total against `limits` before carrier work; otherwise
-/// identical to [`embed_framed_best_effort`].
+/// Framed best-effort embed under [`crate::CarrierLimits`], bounding the framed total first.
 pub fn embed_framed_best_effort_with_limits(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1292,13 +944,7 @@ pub fn embed_framed_best_effort_with_limits(
     embed_best_effort_with_limits(jpeg_bytes, &framed, config, limits)
 }
 
-/// Embed a self-describing framed payload into a supported JPEG at exactly
-/// the requested redundancy.
-///
-/// Strict counterpart to [`embed_framed`]: insufficient capacity returns
-/// [`StegoError::InsufficientCapacity`] without emitting carrier output.
-/// The returned report's `payload_bytes` includes the frame header and CRC
-/// overhead because those bytes are placed in the carrier.
+/// Embed a framed payload at exactly the requested redundancy; `payload_bytes` includes frame overhead and insufficient capacity returns `InsufficientCapacity`.
 pub fn embed_framed_strict(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1315,10 +961,7 @@ pub fn embed_framed_strict(
     )
 }
 
-/// Framed strict embed under a carrier-owned [`crate::CarrierLimits`].
-///
-/// Bounds the framed total against `limits` before carrier work; otherwise
-/// identical to [`embed_framed_strict`].
+/// Framed strict embed under [`crate::CarrierLimits`], bounding the framed total first.
 pub fn embed_framed_strict_with_limits(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1330,33 +973,7 @@ pub fn embed_framed_strict_with_limits(
     embed_strict_with_profile(jpeg_bytes, &framed, config, limits, false)
 }
 
-/// Extract arbitrary bytes from a JPEG using F5-style DCT coefficient
-/// extraction.
-///
-/// # Arguments
-///
-/// * `jpeg_bytes` — Encoded JPEG data.
-/// * `payload_len` — Expected payload length in bytes.
-/// * `config` — JPEG DCT carrier configuration.
-/// * `actual_redundancy` — The actual redundancy level used during embedding.
-///   Pass `config.redundancy()` if embedding used the requested redundancy,
-///   or the `actual_redundancy` from the [`EmbedReport`](super::EmbedReport) if embedding
-///   auto-downgraded redundancy due to capacity constraints.
-///
-/// # Errors
-///
-/// Returns [`StegoError::MalformedInput`] if the JPEG cannot be parsed or
-/// extraction fails.
-/// Returns [`StegoError::UnsupportedJpeg`] if DCT extraction is not possible.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// let jpeg_bytes = std::fs::read("output.jpg").unwrap();
-/// let config = stegoeggo_stego::jpeg::JpegConfig::new(42);
-/// let recovered = stegoeggo_stego::jpeg::extract(&jpeg_bytes, 6, &config, config.redundancy()).unwrap();
-/// assert_eq!(&recovered, b"secret");
-/// ```
+/// Extract bytes, passing `config.redundancy()` or the report's `actual_redundancy` if embedding downgraded. Parse failures return `MalformedInput` and unsupported structures return `UnsupportedJpeg`.
 pub fn extract(
     jpeg_bytes: &[u8],
     payload_len: usize,
@@ -1369,10 +986,7 @@ pub fn extract(
     extract_from_decoded(&decoded, payload_len, config.seed(), actual_redundancy)
 }
 
-/// Raw extract under a carrier-owned [`crate::CarrierLimits`].
-///
-/// Bounds input bytes, JPEG segments, and decoded dimensions before
-/// coefficient work; otherwise identical to [`extract`].
+/// Raw extract under [`crate::CarrierLimits`], bounding input, segments, and dimensions first.
 pub fn extract_with_limits(
     jpeg_bytes: &[u8],
     payload_len: usize,
@@ -1387,23 +1001,7 @@ pub fn extract_with_limits(
     extract_from_decoded(&decoded, payload_len, config.seed(), actual_redundancy)
 }
 
-/// Extract and validate a self-describing framed payload from a supported
-/// JPEG without retaining the original payload length or embedding report.
-///
-/// The configured redundancy is tried first, followed by each lower valid
-/// redundancy. Every candidate must produce a complete frame with a valid
-/// CRC32 before it is accepted. The search is bounded by the configured
-/// redundancy range (1 through 10) and never uses JPEG seed hints or
-/// application metadata.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// let jpeg_bytes = std::fs::read("output.jpg").unwrap();
-/// let config = stegoeggo_stego::jpeg::JpegConfig::new(42);
-/// let payload = stegoeggo_stego::jpeg::extract_framed(&jpeg_bytes, &config).unwrap();
-/// println!("{} bytes", payload.len());
-/// ```
+/// Extract and validate a framed payload, trying configured down to redundancy 1; accepts only complete CRC32-valid frames and never seed hints.
 pub fn extract_framed(
     jpeg_bytes: &[u8],
     config: &JpegConfig,
@@ -1413,11 +1011,7 @@ pub fn extract_framed(
     extract_framed_from_decoded_with_limits(&decoded, config, &crate::CarrierLimits::default())
 }
 
-/// Framed extract under a carrier-owned [`crate::CarrierLimits`].
-///
-/// Bounds input bytes, JPEG segments, decoded dimensions, and the declared
-/// framed total before full extraction; otherwise identical to
-/// [`extract_framed`].
+/// Framed extract under [`crate::CarrierLimits`], bounding input, segments, dimensions, and frame total first.
 pub fn extract_framed_with_limits(
     jpeg_bytes: &[u8],
     config: &JpegConfig,
@@ -1493,59 +1087,18 @@ pub(crate) fn extract_framed_from_decoded_with_limits(
     Err(failures.into_error())
 }
 
-/// Embed a seed hint in JPEG quantization tables.
-///
-/// This stores a seed-like value in the quantization table LSBs. It is
-/// fragile under requantization/re-encoding and does not prove a payload
-/// exists or authenticate the image.
-///
-/// The write is transactional: success implies the complete 96-bit hint
-/// (`SEED` magic plus seed) is recoverable by [`extract_seed_hint`].
-/// JPEGs whose first two quantization tables yield fewer than 96 eligible
-/// positions (values `>= 2`) return [`StegoError::InsufficientCapacity`]
-/// with the hint-bit units instead of an unrecoverable partial hint.
-///
-/// # Errors
-///
-/// Returns [`StegoError::MalformedInput`] if the JPEG cannot be parsed.
-/// Returns [`StegoError::InsufficientCapacity`] if the hint does not fit.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// let jpeg_bytes = std::fs::read("photo.jpg").unwrap();
-/// let output = stegoeggo_stego::jpeg::embed_seed_hint(&jpeg_bytes, 42).unwrap();
-/// ```
+/// Embed a transactional 96-bit `SEED` seed hint in quantization-table LSBs; short tables error without partial writes. Fragile under requantization, not proof of payload or authentication, and parse failures return `MalformedInput`.
 pub fn embed_seed_hint(jpeg_bytes: &[u8], seed: u64) -> std::result::Result<Vec<u8>, StegoError> {
     embed_seed_hint_internal(jpeg_bytes, seed)
 }
 
-/// Extract a seed hint from JPEG quantization tables.
-///
-/// Returns `Ok(Some(seed))` if a seed was found, `Ok(None)` if no seed
-/// is present. The seed hint is fragile under requantization/re-encoding.
-///
-/// # Errors
-///
-/// Returns an error if the JPEG is malformed.
-///
-/// # Examples
-///
-/// ```rust,no_run
-/// let jpeg_bytes = std::fs::read("photo.jpg").unwrap();
-/// let seed = stegoeggo_stego::jpeg::extract_seed_hint(&jpeg_bytes).unwrap();
-/// ```
+/// Extract `Some(seed)` or `None` from quantization-table LSBs; fragile under requantization and malformed JPEGs error.
 pub fn extract_seed_hint(jpeg_bytes: &[u8]) -> std::result::Result<Option<u64>, StegoError> {
     extract_seed_hint_internal(jpeg_bytes)
 }
 
 pub use crate::types::TileConfig;
 
-/// Validate a JPEG tiled tile size.
-///
-/// Requires `tile_size >= 8` and a multiple of 8 so the size maps
-/// deterministically to DCT blocks. Rejects rather than silently truncating
-/// non-multiples.
 fn validate_jpeg_tile_size(tile_size: u32) -> std::result::Result<(), StegoError> {
     if tile_size < 8 {
         return Err(StegoError::InvalidConfig(format!(
@@ -1604,35 +1157,7 @@ fn jpeg_tiled_payload_matches_decoded(
     bits.len() >= payload_bits && crate::lsb_internal::bits_to_bytes(&bits) == payload
 }
 
-/// Embed arbitrary bytes once per tile for crop resistance.
-///
-/// Each tile's DCT blocks embed the full payload with redundancy 1 using a
-/// deterministic tile-local seed (`tile_seed(master, tx, ty)`); the tile
-/// grid itself is the redundancy. Tiled embedding is exact: it never lowers
-/// redundancy and never applies a seed-only fallback for the payload.
-/// The quantization-table seed hint is attempted on a best-effort basis.
-/// Uses the same supported-JPEG subset and container-preserving encode as
-/// [`embed`]. The production self-check extracts the first successful tile
-/// from the already-mutated in-memory coefficients (one decode + one
-/// encode, no re-decode of the output).
-///
-/// # Errors
-///
-/// Returns [`StegoError::InvalidConfig`] for `tile_size < 8` or a
-/// non-multiple of 8. Returns [`StegoError::UnsupportedJpeg`] for
-/// unsupported structures (no silent conversion, no application seed
-/// fallback).
-///
-/// ```rust,no_run
-/// use stegoeggo_stego::jpeg::{self, TileConfig};
-///
-/// let jpeg_bytes = std::fs::read("photo.jpg").unwrap();
-/// let config = TileConfig::try_new(42, 64).unwrap();
-/// if jpeg::probe_support(&jpeg_bytes).unwrap() == jpeg::JpegSupport::Supported {
-///     let report = jpeg::embed_tiled(&jpeg_bytes, b"payload", &config).unwrap();
-///     assert!(report.embedded);
-/// }
-/// ```
+/// Embed the full payload per tile for crop resistance at redundancy 1 with a deterministic tile-local seed, never lowering redundancy or falling back to seed-only. Invalid tile sizes return `InvalidConfig` and unsupported JPEGs return `UnsupportedJpeg`.
 pub fn embed_tiled(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1648,10 +1173,7 @@ pub fn embed_tiled(
     embed_tiled_from_decoded(&decoded, jpeg_bytes, payload, config)
 }
 
-/// Tiled exact embed under a carrier-owned [`crate::CarrierLimits`].
-///
-/// Bounds input bytes, JPEG segments, and decoded dimensions before
-/// coefficient work; otherwise identical to [`embed_tiled`].
+/// Tiled exact embed under [`crate::CarrierLimits`], bounding input, segments, and dimensions first.
 pub fn embed_tiled_with_limits(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1734,9 +1256,7 @@ pub(crate) fn embed_tiled_from_decoded(
         }
     }
 
-    // The tiled path never falls back to a seed hint: it returns the caller's
-    // bytes unchanged and reports the real carrier capacity so a caller can
-    // tell "no tile was large enough" from "no tile existed".
+    // No seed-hint fallback: report real carrier capacity so "no tile big enough" differs from "no capacity".
     let tiled_available_capacity = decoded.available_capacity();
 
     let Some((tile_x, tile_y, local_seed)) = first_embedded else {
@@ -1780,22 +1300,7 @@ pub(crate) fn embed_tiled_from_decoded(
     })
 }
 
-/// Extract tiled payload bytes when the payload length is known (unchecked).
-///
-/// Decodes supported coefficients once per operation and searches at most
-/// `max_origins` tile origins with the tile-grid neighbourhood (`0..=2`)
-/// used by the current tiled path. Returns the first candidate in
-/// deterministic scan order with redundancy 1.
-///
-/// Unchecked raw mode cannot authenticate correctness and returns garbage as
-/// `Ok` on misaligned crops; prefer [`extract_tiled_framed`]
-/// for self-validating crop recovery.
-///
-/// # Errors
-///
-/// Returns [`StegoError::InvalidConfig`] for an invalid tile size or an
-/// out-of-range `max_origins`. Returns [`StegoError::UnsupportedJpeg`] for
-/// unsupported structures.
+/// Extract tiled raw payload bytes with a known length from up to `max_origins` candidates at redundancy 1. Raw mode returns garbage on misaligned crops; invalid sizes or origins return `InvalidConfig`.
 pub fn extract_tiled(
     jpeg_bytes: &[u8],
     payload_len: usize,
@@ -1808,11 +1313,7 @@ pub fn extract_tiled(
     extract_tiled_from_decoded_with_limits(&decoded, payload_len, config, max_origins, &limits)
 }
 
-/// Tiled raw extract under a carrier-owned [`crate::CarrierLimits`].
-///
-/// Bounds input bytes, JPEG segments, decoded dimensions, and the
-/// `max_origins` search extent before coefficient work; otherwise identical
-/// to [`extract_tiled`].
+/// Tiled raw extract under [`crate::CarrierLimits`], bounding input, segments, dimensions, and `max_origins` first.
 pub fn extract_tiled_with_limits(
     jpeg_bytes: &[u8],
     payload_len: usize,
@@ -1891,10 +1392,7 @@ pub(crate) fn extract_tiled_from_decoded_with_limits(
     Err(StegoError::FrameNotFound)
 }
 
-/// Embed a self-describing framed payload once per tile.
-///
-/// The frame is encoded with [`crate::frame::encode`] and then embedded with
-/// [`embed_tiled`]. The report's `payload_bytes` includes frame overhead.
+/// Embed a framed payload once per tile; `payload_bytes` includes frame overhead.
 pub fn embed_tiled_framed(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1905,10 +1403,7 @@ pub fn embed_tiled_framed(
     embed_tiled(jpeg_bytes, &framed, config)
 }
 
-/// Framed tiled embed under a carrier-owned [`crate::CarrierLimits`].
-///
-/// Bounds the framed total against `limits` before carrier work; otherwise
-/// identical to [`embed_tiled_framed`].
+/// Framed tiled embed under [`crate::CarrierLimits`], bounding the framed total first.
 pub fn embed_tiled_framed_with_limits(
     jpeg_bytes: &[u8],
     payload: &[u8],
@@ -1920,21 +1415,7 @@ pub fn embed_tiled_framed_with_limits(
     embed_tiled_with_limits(jpeg_bytes, &framed, config, limits)
 }
 
-/// Extract and validate a framed tiled payload without caller-known length.
-///
-/// Retains one decoded coefficient state across prefix/full candidate
-/// validation. A candidate's prefix, header, and full extraction stay tied
-/// to the same tile origin, seed-offset identity, and redundancy 1; equal
-/// prefix bytes from distinct candidates do not collapse identity. The
-/// declared frame length is validated against frame bounds and per-tile
-/// capacity before full extraction.
-///
-/// # Errors
-///
-/// Returns [`StegoError::InvalidConfig`] for an invalid tile size or an
-/// out-of-range `max_origins`. Returns [`StegoError::UnsupportedJpeg`] for
-/// unsupported structures. Returns [`StegoError::FrameNotFound`] when the
-/// bounded search finds no valid frame.
+/// Extract and validate a framed tiled payload without a known length, retaining tile origin, seed offset, and redundancy 1; validates frame bounds and reports invalid input or missing frames.
 pub fn extract_tiled_framed(
     jpeg_bytes: &[u8],
     config: &TileConfig,
@@ -1946,11 +1427,7 @@ pub fn extract_tiled_framed(
     extract_tiled_framed_from_decoded_with_limits(&decoded, config, max_origins, &limits)
 }
 
-/// Framed tiled extract under a carrier-owned [`crate::CarrierLimits`].
-///
-/// Bounds input bytes, JPEG segments, decoded dimensions, the declared
-/// framed total, and the `max_origins` search extent; otherwise identical
-/// to [`extract_tiled_framed`].
+/// Framed tiled extract under [`crate::CarrierLimits`], bounding input, segments, dimensions, frame total, and `max_origins` first.
 pub fn extract_tiled_framed_with_limits(
     jpeg_bytes: &[u8],
     config: &TileConfig,
@@ -2393,10 +1870,6 @@ mod tests {
 
     #[test]
     fn tiled_capacity_failure_reports_the_real_carrier_capacity() {
-        // An impossible payload returns the caller's bytes unchanged. The
-        // report must still say how much room the carrier actually had,
-        // otherwise "no tile was big enough" is indistinguishable from
-        // "the carrier had no capacity at all".
         let jpeg_bytes = make_test_jpeg(256, 256);
         let payload = vec![0xA5; 1_000_000];
         let config = TileConfig::try_new(42, 64).unwrap();
@@ -2723,6 +2196,54 @@ mod tests {
         ));
         assert!(matches!(
             embed_strict(b"not a jpeg", b"payload", &JpegConfig::new(42)),
+            Err(StegoError::MalformedInput(_))
+        ));
+    }
+
+    #[test]
+    fn segment_limits_map_to_resource_limit_and_malformed_input_stays_malformed() {
+        let jpeg_bytes = make_test_jpeg(64, 64);
+        let config = JpegConfig::new(42);
+        let count_limits = crate::CarrierLimits::builder().max_jpeg_segments(1).build();
+        let size_limits = crate::CarrierLimits::builder()
+            .max_jpeg_segment_bytes(1)
+            .build();
+
+        for (limits, needle) in [
+            (&count_limits, "segment count"),
+            (&size_limits, "segment size"),
+        ] {
+            match inspect_with_limits(&jpeg_bytes, limits) {
+                Err(StegoError::ResourceLimitExceeded(message)) => {
+                    assert!(message.contains(needle), "unexpected message: {message}");
+                }
+                other => panic!("inspect_with_limits returned {other:?}"),
+            }
+            match capacity_with_limits(&jpeg_bytes, 1, &config, limits) {
+                Err(StegoError::ResourceLimitExceeded(message)) => {
+                    assert!(message.contains(needle), "unexpected message: {message}");
+                }
+                other => panic!("capacity_with_limits returned {other:?}"),
+            }
+            match probe_support_with_limits(&jpeg_bytes, limits) {
+                Err(StegoError::ResourceLimitExceeded(message)) => {
+                    assert!(message.contains(needle), "unexpected message: {message}");
+                }
+                other => panic!("probe_support_with_limits returned {other:?}"),
+            }
+        }
+
+        let malformed = [0xFF, 0xD8, 0xFF, 0xFE, 0x00, 0x01];
+        assert!(matches!(
+            inspect_with_limits(&malformed, &count_limits),
+            Err(StegoError::MalformedInput(_))
+        ));
+        assert!(matches!(
+            capacity_with_limits(&malformed, 1, &config, &count_limits),
+            Err(StegoError::MalformedInput(_))
+        ));
+        assert!(matches!(
+            probe_support_with_limits(&malformed, &count_limits),
             Err(StegoError::MalformedInput(_))
         ));
     }

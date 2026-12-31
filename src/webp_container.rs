@@ -29,17 +29,9 @@ pub(crate) struct ParsedWebP {
     pub chunks: Vec<RiffChunk>,
     pub vp8x_index: Option<usize>,
     pub xmp_indices: Vec<usize>,
-    #[allow(dead_code)]
-    pub exif_indices: Vec<usize>,
-    #[allow(dead_code)]
-    pub icc_indices: Vec<usize>,
     pub vp8_indices: Vec<usize>,
     pub vp8l_indices: Vec<usize>,
-    #[allow(dead_code)]
-    pub anim_indices: Vec<usize>,
     pub anmf_indices: Vec<usize>,
-    #[allow(dead_code)]
-    pub alph_indices: Vec<usize>,
     pub has_xmp: bool,
     pub has_exif: bool,
     pub has_icc: bool,
@@ -55,22 +47,22 @@ pub(crate) enum FrameImageKind {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AnmfFrameInfo {
-    #[allow(dead_code)]
-    pub x: u32,
-    #[allow(dead_code)]
-    pub y: u32,
-    #[allow(dead_code)]
-    pub width: u32,
-    #[allow(dead_code)]
-    pub height: u32,
-    #[allow(dead_code)]
-    pub duration_ms: u32,
-    #[allow(dead_code)]
-    pub blend: bool,
-    #[allow(dead_code)]
-    pub dispose: bool,
     pub has_alpha: bool,
     pub image_kind: Option<FrameImageKind>,
+    #[cfg(test)]
+    pub x: u32,
+    #[cfg(test)]
+    pub y: u32,
+    #[cfg(test)]
+    pub width: u32,
+    #[cfg(test)]
+    pub height: u32,
+    #[cfg(test)]
+    pub duration_ms: u32,
+    #[cfg(test)]
+    pub blend: bool,
+    #[cfg(test)]
+    pub dispose: bool,
 }
 
 fn read_u24_le(bytes: &[u8], offset: usize) -> Result<u32> {
@@ -101,6 +93,7 @@ pub(crate) fn parse_anmf_frame(
     let stored_y = read_u24_le(frame_data, 3)?;
     let stored_w_minus_one = read_u24_le(frame_data, 6)?;
     let stored_h_minus_one = read_u24_le(frame_data, 9)?;
+    #[cfg(test)]
     let duration_ms = read_u24_le(frame_data, 12)?;
     let flags = frame_data[15];
     let reserved_bits = flags & 0xFC;
@@ -110,7 +103,9 @@ pub(crate) fn parse_anmf_frame(
             flags, reserved_bits
         )));
     }
+    #[cfg(test)]
     let blend = (flags & 0x02) != 0;
+    #[cfg(test)]
     let dispose = (flags & 0x01) != 0;
 
     let x = stored_x.checked_mul(2).ok_or_else(|| {
@@ -150,15 +145,22 @@ pub(crate) fn parse_anmf_frame(
     }
 
     let mut info = AnmfFrameInfo {
-        x,
-        y,
-        width,
-        height,
-        duration_ms,
-        blend,
-        dispose,
         has_alpha: false,
         image_kind: None,
+        #[cfg(test)]
+        x,
+        #[cfg(test)]
+        y,
+        #[cfg(test)]
+        width,
+        #[cfg(test)]
+        height,
+        #[cfg(test)]
+        duration_ms,
+        #[cfg(test)]
+        blend,
+        #[cfg(test)]
+        dispose,
     };
     let mut sub_pos = 16;
     let mut vp8_count = 0usize;
@@ -262,6 +264,50 @@ pub(crate) fn parse_anmf_frame(
 }
 
 pub(crate) fn parse_webp(data: &[u8], limits: Option<&ResourceLimits>) -> Result<ParsedWebP> {
+    let declared_end = validate_riff_header(data)?;
+    let scan = scan_riff_chunks(data, declared_end, limits)?;
+    validate_chunk_uniqueness(&scan)?;
+    let image_kind = resolve_image_kind(&scan)?;
+    validate_animation_coherence(&scan)?;
+    let has_xmp = !scan.xmp_indices.is_empty();
+    let has_exif = !scan.exif_indices.is_empty();
+    let has_icc = !scan.icc_indices.is_empty();
+    let has_animation = !scan.anmf_indices.is_empty() || !scan.anim_indices.is_empty();
+    let has_alpha = detect_alpha(data, &scan)?;
+
+    Ok(ParsedWebP {
+        data: data.to_vec(),
+        image_kind,
+        chunks: scan.chunks,
+        vp8x_index: scan.vp8x_index,
+        xmp_indices: scan.xmp_indices,
+        vp8_indices: scan.vp8_indices,
+        vp8l_indices: scan.vp8l_indices,
+        anmf_indices: scan.anmf_indices,
+        has_xmp,
+        has_exif,
+        has_icc,
+        has_alpha,
+        has_animation,
+    })
+}
+
+#[derive(Default)]
+struct ScannedChunks {
+    chunks: Vec<RiffChunk>,
+    image_kind: Option<WebPImageKind>,
+    vp8x_index: Option<usize>,
+    xmp_indices: Vec<usize>,
+    exif_indices: Vec<usize>,
+    icc_indices: Vec<usize>,
+    vp8_indices: Vec<usize>,
+    vp8l_indices: Vec<usize>,
+    anim_indices: Vec<usize>,
+    anmf_indices: Vec<usize>,
+    alph_indices: Vec<usize>,
+}
+
+fn validate_riff_header(data: &[u8]) -> Result<usize> {
     if data.len() < 12 {
         return Err(Error::Metadata(
             "WebP file too short for RIFF header".to_string(),
@@ -290,20 +336,16 @@ pub(crate) fn parse_webp(data: &[u8], limits: Option<&ResourceLimits>) -> Result
             )));
         }
     }
+    Ok(declared_end)
+}
 
-    let mut chunks = Vec::new();
+fn scan_riff_chunks(
+    data: &[u8],
+    declared_end: usize,
+    limits: Option<&ResourceLimits>,
+) -> Result<ScannedChunks> {
+    let mut scan = ScannedChunks::default();
     let mut pos = 12;
-    let mut image_kind: Option<WebPImageKind> = None;
-    let mut vp8x_index: Option<usize> = None;
-    let mut xmp_indices = Vec::new();
-    let mut exif_indices = Vec::new();
-    let mut icc_indices = Vec::new();
-    let mut vp8_indices = Vec::new();
-    let mut vp8l_indices = Vec::new();
-    let mut anim_indices = Vec::new();
-    let mut anmf_indices = Vec::new();
-    let mut alph_indices = Vec::new();
-
     while pos + 8 <= declared_end {
         let fourcc = [data[pos], data[pos + 1], data[pos + 2], data[pos + 3]];
         let chunk_size =
@@ -328,100 +370,16 @@ pub(crate) fn parse_webp(data: &[u8], limits: Option<&ResourceLimits>) -> Result
         if let Some(lim) = limits {
             lim.check_container_count(
                 "webp_riff_chunks",
-                chunks.len() + 1,
+                scan.chunks.len() + 1,
                 lim.max_webp_riff_chunks(),
             )?;
             lim.check_metadata_size("webp_chunk_bytes", chunk_size, lim.max_webp_riff_bytes())?;
         }
 
-        let chunk_idx = chunks.len();
+        let chunk_idx = scan.chunks.len();
+        record_riff_chunk(&mut scan, data, fourcc, chunk_idx, data_start, chunk_size)?;
 
-        match &fourcc {
-            b"VP8 " => {
-                if image_kind.is_none() {
-                    image_kind = Some(WebPImageKind::LossyVP8);
-                }
-                vp8_indices.push(chunk_idx);
-            }
-            b"VP8L" => {
-                if image_kind.is_none() {
-                    image_kind = Some(WebPImageKind::LosslessVP8L);
-                }
-                vp8l_indices.push(chunk_idx);
-            }
-            b"VP8X" => {
-                if vp8x_index.is_some() {
-                    return Err(Error::Metadata(
-                        "Duplicate VP8X chunk in WebP file".to_string(),
-                    ));
-                }
-                if chunk_size != 10 {
-                    return Err(Error::Metadata(format!(
-                        "VP8X payload length {} invalid: expected exactly 10 bytes",
-                        chunk_size
-                    )));
-                }
-                if data_start + 10 > data.len() {
-                    return Err(Error::Metadata(
-                        "VP8X payload extends beyond input".to_string(),
-                    ));
-                }
-                let flags = data[data_start];
-                let reserved_bits = flags & 0xC1;
-                if reserved_bits != 0 {
-                    return Err(Error::Metadata(format!(
-                        "VP8X flags contain reserved bits: 0x{:02X}",
-                        reserved_bits
-                    )));
-                }
-                if data[data_start + 1] != 0
-                    || data[data_start + 2] != 0
-                    || data[data_start + 3] != 0
-                {
-                    return Err(Error::Metadata(
-                        "VP8X reserved bytes are non-zero".to_string(),
-                    ));
-                }
-                let w_raw = u32::from(data[data_start + 4])
-                    | (u32::from(data[data_start + 5]) << 8)
-                    | (u32::from(data[data_start + 6]) << 16);
-                let h_raw = u32::from(data[data_start + 7])
-                    | (u32::from(data[data_start + 8]) << 8)
-                    | (u32::from(data[data_start + 9]) << 16);
-                let w = w_raw
-                    .checked_add(1)
-                    .ok_or_else(|| Error::Metadata("VP8X width overflow".to_string()))?;
-                let h = h_raw
-                    .checked_add(1)
-                    .ok_or_else(|| Error::Metadata("VP8X height overflow".to_string()))?;
-                if w == 0 || h == 0 {
-                    return Err(Error::Metadata("VP8X dimensions are zero".to_string()));
-                }
-                image_kind = Some(WebPImageKind::ExtendedVP8X);
-                vp8x_index = Some(chunk_idx);
-            }
-            b"ICCP" => {
-                icc_indices.push(chunk_idx);
-            }
-            b"ANIM" => {
-                anim_indices.push(chunk_idx);
-            }
-            b"ANMF" => {
-                anmf_indices.push(chunk_idx);
-            }
-            b"ALPH" => {
-                alph_indices.push(chunk_idx);
-            }
-            b"XMP " => {
-                xmp_indices.push(chunk_idx);
-            }
-            b"EXIF" => {
-                exif_indices.push(chunk_idx);
-            }
-            _ => {}
-        }
-
-        chunks.push(RiffChunk {
+        scan.chunks.push(RiffChunk {
             fourcc,
             data_start,
             data_len: chunk_size,
@@ -450,84 +408,190 @@ pub(crate) fn parse_webp(data: &[u8], limits: Option<&ResourceLimits>) -> Result
             pos, declared_end,
         )));
     }
+    Ok(scan)
+}
 
-    if vp8_indices.len() > 1 {
+fn record_riff_chunk(
+    scan: &mut ScannedChunks,
+    data: &[u8],
+    fourcc: [u8; 4],
+    chunk_idx: usize,
+    data_start: usize,
+    chunk_size: usize,
+) -> Result<()> {
+    match &fourcc {
+        b"VP8 " => {
+            if scan.image_kind.is_none() {
+                scan.image_kind = Some(WebPImageKind::LossyVP8);
+            }
+            scan.vp8_indices.push(chunk_idx);
+        }
+        b"VP8L" => {
+            if scan.image_kind.is_none() {
+                scan.image_kind = Some(WebPImageKind::LosslessVP8L);
+            }
+            scan.vp8l_indices.push(chunk_idx);
+        }
+        b"VP8X" => {
+            if scan.vp8x_index.is_some() {
+                return Err(Error::Metadata(
+                    "Duplicate VP8X chunk in WebP file".to_string(),
+                ));
+            }
+            validate_vp8x_payload(data, data_start, chunk_size)?;
+            scan.image_kind = Some(WebPImageKind::ExtendedVP8X);
+            scan.vp8x_index = Some(chunk_idx);
+        }
+        b"ICCP" => {
+            scan.icc_indices.push(chunk_idx);
+        }
+        b"ANIM" => {
+            scan.anim_indices.push(chunk_idx);
+        }
+        b"ANMF" => {
+            scan.anmf_indices.push(chunk_idx);
+        }
+        b"ALPH" => {
+            scan.alph_indices.push(chunk_idx);
+        }
+        b"XMP " => {
+            scan.xmp_indices.push(chunk_idx);
+        }
+        b"EXIF" => {
+            scan.exif_indices.push(chunk_idx);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_vp8x_payload(data: &[u8], data_start: usize, chunk_size: usize) -> Result<()> {
+    if chunk_size != 10 {
+        return Err(Error::Metadata(format!(
+            "VP8X payload length {} invalid: expected exactly 10 bytes",
+            chunk_size
+        )));
+    }
+    if data_start + 10 > data.len() {
+        return Err(Error::Metadata(
+            "VP8X payload extends beyond input".to_string(),
+        ));
+    }
+    let flags = data[data_start];
+    let reserved_bits = flags & 0xC1;
+    if reserved_bits != 0 {
+        return Err(Error::Metadata(format!(
+            "VP8X flags contain reserved bits: 0x{:02X}",
+            reserved_bits
+        )));
+    }
+    if data[data_start + 1] != 0 || data[data_start + 2] != 0 || data[data_start + 3] != 0 {
+        return Err(Error::Metadata(
+            "VP8X reserved bytes are non-zero".to_string(),
+        ));
+    }
+    let w_raw = u32::from(data[data_start + 4])
+        | (u32::from(data[data_start + 5]) << 8)
+        | (u32::from(data[data_start + 6]) << 16);
+    let h_raw = u32::from(data[data_start + 7])
+        | (u32::from(data[data_start + 8]) << 8)
+        | (u32::from(data[data_start + 9]) << 16);
+    let w = w_raw
+        .checked_add(1)
+        .ok_or_else(|| Error::Metadata("VP8X width overflow".to_string()))?;
+    let h = h_raw
+        .checked_add(1)
+        .ok_or_else(|| Error::Metadata("VP8X height overflow".to_string()))?;
+    if w == 0 || h == 0 {
+        return Err(Error::Metadata("VP8X dimensions are zero".to_string()));
+    }
+    Ok(())
+}
+
+fn validate_chunk_uniqueness(scan: &ScannedChunks) -> Result<()> {
+    if scan.vp8_indices.len() > 1 {
         return Err(Error::Metadata(
             "Duplicate VP8 primary image chunks".to_string(),
         ));
     }
-    if vp8l_indices.len() > 1 {
+    if scan.vp8l_indices.len() > 1 {
         return Err(Error::Metadata(
             "Duplicate VP8L primary image chunks".to_string(),
         ));
     }
-    if !vp8_indices.is_empty() && !vp8l_indices.is_empty() {
+    if !scan.vp8_indices.is_empty() && !scan.vp8l_indices.is_empty() {
         return Err(Error::Metadata(
             "Conflicting VP8 and VP8L primary image chunks".to_string(),
         ));
     }
-    if alph_indices.len() > 1 {
+    if scan.alph_indices.len() > 1 {
         return Err(Error::Metadata("Duplicate ALPH chunks".to_string()));
     }
-    if !vp8l_indices.is_empty() && !alph_indices.is_empty() {
+    if !scan.vp8l_indices.is_empty() && !scan.alph_indices.is_empty() {
         return Err(Error::Metadata(
             "ALPH chunk paired with VP8L (VP8L has intrinsic alpha)".to_string(),
         ));
     }
-    if icc_indices.len() > 1 {
+    if scan.icc_indices.len() > 1 {
         return Err(Error::Metadata("Duplicate ICCP chunks".to_string()));
     }
-    if exif_indices.len() > 1 {
+    if scan.exif_indices.len() > 1 {
         return Err(Error::Metadata("Duplicate EXIF chunks".to_string()));
     }
-    if anim_indices.len() > 1 {
+    if scan.anim_indices.len() > 1 {
         return Err(Error::Metadata("Duplicate ANIM chunks".to_string()));
     }
+    Ok(())
+}
 
-    let image_kind = image_kind.ok_or_else(|| {
+fn resolve_image_kind(scan: &ScannedChunks) -> Result<WebPImageKind> {
+    let image_kind = scan.image_kind.ok_or_else(|| {
         Error::Metadata("WebP missing mandatory image chunk (VP8/VP8L/VP8X)".to_string())
     })?;
 
     if image_kind == WebPImageKind::ExtendedVP8X
-        && vp8_indices.is_empty()
-        && vp8l_indices.is_empty()
-        && anmf_indices.is_empty()
+        && scan.vp8_indices.is_empty()
+        && scan.vp8l_indices.is_empty()
+        && scan.anmf_indices.is_empty()
     {
         return Err(Error::Metadata(
             "VP8X-only container without primary image or animation payload".to_string(),
         ));
     }
+    Ok(image_kind)
+}
 
-    let is_animated = !anim_indices.is_empty() || !anmf_indices.is_empty();
+fn validate_animation_coherence(scan: &ScannedChunks) -> Result<()> {
+    let is_animated = !scan.anim_indices.is_empty() || !scan.anmf_indices.is_empty();
     if is_animated {
-        if anim_indices.len() != 1 {
+        if scan.anim_indices.len() != 1 {
             return Err(Error::Metadata(
                 "Animation coherence: exactly one ANIM chunk required".to_string(),
             ));
         }
-        if anmf_indices.is_empty() {
+        if scan.anmf_indices.is_empty() {
             return Err(Error::Metadata(
                 "Animation coherence: ANIM requires at least one ANMF frame".to_string(),
             ));
         }
-        if !vp8_indices.is_empty() || !vp8l_indices.is_empty() {
+        if !scan.vp8_indices.is_empty() || !scan.vp8l_indices.is_empty() {
             return Err(Error::Metadata(
                 "Animation coherence: top-level VP8/VP8L forbidden when ANIM/ANMF present"
                     .to_string(),
             ));
         }
-        if !alph_indices.is_empty() {
+        if !scan.alph_indices.is_empty() {
             return Err(Error::Metadata(
                 "Animation coherence: top-level ALPH forbidden when ANIM/ANMF present".to_string(),
             ));
         }
-        if vp8x_index.is_none() {
+        if scan.vp8x_index.is_none() {
             return Err(Error::Metadata(
                 "Animation coherence: animated WebP requires VP8X".to_string(),
             ));
         }
-        for &idx in &anim_indices {
-            let chunk = &chunks[idx];
+        for &idx in &scan.anim_indices {
+            let chunk = &scan.chunks[idx];
             if chunk.data_len != 6 {
                 return Err(Error::Metadata(format!(
                     "ANIM payload length {} invalid: expected exactly 6 bytes",
@@ -535,21 +599,36 @@ pub(crate) fn parse_webp(data: &[u8], limits: Option<&ResourceLimits>) -> Result
                 )));
             }
         }
-    } else {
-        if !anim_indices.is_empty() || !anmf_indices.is_empty() {
-            return Err(Error::Metadata(
-                "Non-animated container cannot contain ANIM or ANMF chunks".to_string(),
-            ));
-        }
+    } else if !scan.anim_indices.is_empty() || !scan.anmf_indices.is_empty() {
+        return Err(Error::Metadata(
+            "Non-animated container cannot contain ANIM or ANMF chunks".to_string(),
+        ));
     }
+    Ok(())
+}
 
-    let has_xmp = !xmp_indices.is_empty();
-    let has_exif = !exif_indices.is_empty();
-    let has_icc = !icc_indices.is_empty();
-    let has_animation = !anmf_indices.is_empty() || !anim_indices.is_empty();
+fn detect_alpha(data: &[u8], scan: &ScannedChunks) -> Result<bool> {
+    let mut has_alpha = has_vp8l_alpha(data, &scan.chunks, &scan.vp8l_indices)?;
+    let (canvas_width, canvas_height) =
+        vp8x_canvas_dimensions(data, &scan.chunks, scan.vp8x_index)?;
+    if !has_alpha {
+        has_alpha = has_anmf_alpha(
+            data,
+            &scan.chunks,
+            &scan.anmf_indices,
+            canvas_width,
+            canvas_height,
+        )?;
+    }
+    if !has_alpha && !scan.alph_indices.is_empty() {
+        has_alpha = true;
+    }
+    Ok(has_alpha)
+}
 
+fn has_vp8l_alpha(data: &[u8], chunks: &[RiffChunk], vp8l_indices: &[usize]) -> Result<bool> {
     let mut has_alpha = false;
-    for &idx in &vp8l_indices {
+    for &idx in vp8l_indices {
         let chunk = &chunks[idx];
         let payload_end = chunk.data_start + chunk.data_len;
         if payload_end <= data.len() {
@@ -560,57 +639,47 @@ pub(crate) fn parse_webp(data: &[u8], limits: Option<&ResourceLimits>) -> Result
             }
         }
     }
-    let (canvas_width, canvas_height) = if let Some(idx) = vp8x_index {
+    Ok(has_alpha)
+}
+
+fn vp8x_canvas_dimensions(
+    data: &[u8],
+    chunks: &[RiffChunk],
+    vp8x_index: Option<usize>,
+) -> Result<(u32, u32)> {
+    if let Some(idx) = vp8x_index {
         match vp8x_dimensions(data, chunks[idx].data_start) {
-            Some((w, h)) => (w, h),
-            None => {
-                return Err(Error::Metadata("invalid VP8X dimensions".to_string()));
-            }
+            Some((w, h)) => Ok((w, h)),
+            None => Err(Error::Metadata("invalid VP8X dimensions".to_string())),
         }
     } else {
-        (0, 0)
-    };
-    if !has_alpha {
-        for &idx in &anmf_indices {
-            let chunk = &chunks[idx];
-            let frame_end = chunk.data_start + chunk.data_len;
-            if frame_end > data.len() {
-                return Err(Error::Metadata(format!(
-                    "ANMF frame at chunk {} exceeds RIFF extent",
-                    chunk.fourcc_str()
-                )));
-            }
-            let frame_data = &data[chunk.data_start..frame_end];
-            let info = parse_anmf_frame(frame_data, canvas_width, canvas_height)?;
-            if info.has_alpha {
-                has_alpha = true;
-                break;
-            }
+        Ok((0, 0))
+    }
+}
+
+fn has_anmf_alpha(
+    data: &[u8],
+    chunks: &[RiffChunk],
+    anmf_indices: &[usize],
+    canvas_width: u32,
+    canvas_height: u32,
+) -> Result<bool> {
+    for &idx in anmf_indices {
+        let chunk = &chunks[idx];
+        let frame_end = chunk.data_start + chunk.data_len;
+        if frame_end > data.len() {
+            return Err(Error::Metadata(format!(
+                "ANMF frame at chunk {} exceeds RIFF extent",
+                chunk.fourcc_str()
+            )));
+        }
+        let frame_data = &data[chunk.data_start..frame_end];
+        let info = parse_anmf_frame(frame_data, canvas_width, canvas_height)?;
+        if info.has_alpha {
+            return Ok(true);
         }
     }
-    if !has_alpha && !alph_indices.is_empty() {
-        has_alpha = true;
-    }
-
-    Ok(ParsedWebP {
-        data: data.to_vec(),
-        image_kind,
-        chunks,
-        vp8x_index,
-        xmp_indices,
-        exif_indices,
-        icc_indices,
-        vp8_indices,
-        vp8l_indices,
-        anim_indices,
-        anmf_indices,
-        alph_indices,
-        has_xmp,
-        has_exif,
-        has_icc,
-        has_alpha,
-        has_animation,
-    })
+    Ok(false)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -732,7 +801,7 @@ pub(crate) fn parse_vp8l_header(payload: &[u8]) -> Result<Vp8lHeader> {
     })
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn vp8l_has_alpha(payload: &[u8]) -> Result<bool> {
     parse_vp8l_header(payload).map(|h| h.alpha)
 }

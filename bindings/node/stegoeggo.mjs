@@ -1,12 +1,6 @@
 import { createRequire } from 'node:module'
 
-/**
- * ESM entry point for the StegoEggo napi-rs binding.
- *
- * Re-exports the CommonJS surface (including the generated napi loader and the
- * Promise-based public operations) so `import` and `require` observe exactly
- * the same runtime values.
- */
+/** ESM entry point re-exporting the CommonJS surface. */
 const require = createRequire(import.meta.url)
 const binding = require('./stegoeggo.js')
 

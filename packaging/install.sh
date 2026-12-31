@@ -35,10 +35,8 @@ download() {
     local status
     local protocol_args=()
 
-    # HTTPS only, and no downgrade on redirect, unless the releases base was
-    # overridden with a loopback `http://` URL (the regression harness in
-    # packaging/install_test.sh serves assets from a local plain-HTTP server).
-    # Any other non-HTTPS origin is refused rather than silently downgraded.
+    # HTTPS only with no redirect downgrade, except loopback HTTP fixtures
+    # served by packaging/install_test.sh.
     if [[ "$url" == http://127.0.0.1:* || "$url" == http://localhost:* || "$url" == http://\[::1\]:* ]]; then
         protocol_args=(--proto '=http,https' --proto-redir '=https')
     else

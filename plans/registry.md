@@ -33,7 +33,7 @@ predecessor history, indexed by the roadmaps below.
 | release-distribution | active | `plans/subsystems/release-distribution-roadmap.md` | M004 0.4.3 release ready; M001 blocked pending public B; M002 conditionally closed; M003 closed | M004 is the ordinary stable B handoff intended to supply both M001 and M002 live evidence |
 | language-bindings | active | `plans/subsystems/language-bindings-roadmap.md` | M001–M010 complete; M011 closed | All five Python wheel builds and smokes plus sdist build/install smoke passed in artifact run 44565805002; PR #4 remains open/unmerged to land macos-15 runner correction; independent of root-workspace M006 |
 | stego-library-evolution | active | `plans/subsystems/stego-library-evolution-roadmap.md` | M001–M005 and M008 closed; M006 blocked; M007 proposed | M006 waits only for ADR-0007 acceptance |
-| maintenance-quality | active | `plans/subsystems/maintenance-quality-roadmap.md` | M001, M003–M007 closed; M002 proposed optional polish | M007 Assurance passed on `57c39be`; M002 and required-gate promotion remain separate maintainer decisions |
+| maintenance-quality | active | `plans/subsystems/maintenance-quality-roadmap.md` | M001, M003–M010 closed; M002 proposed optional polish | M002 and required-gate promotion remain separate maintainer decisions |
 
 ## Implementation plans and conditional closures
 
@@ -46,6 +46,9 @@ predecessor history, indexed by the roadmaps below.
 | api-cli-contract | M009 CLI JSON contract | closed | `plans/implementation/api-cli-contract/009-cli-json-contract.md` | review findings 3–4; stream hygiene and additive inspection facts pass locally; candidate Check/binding/Assurance passed on `57c39be` |
 | api-cli-contract | M010 bounded async consumer integration | closed | `plans/implementation/api-cli-contract/010-bounded-async-integration.md` | review finding 6; consumer-owned bound and cancellation tests pass; candidate Check/binding/Assurance passed on `57c39be` |
 | maintenance-quality | M007 configuration assurance | closed | `plans/implementation/maintenance-quality/007-configuration-assurance.md` | review finding 5; local matrix and candidate Assurance run `52260192960` passed on `57c39be` |
+| maintenance-quality | M008 code comment minimalism and house-style guard | closed | `plans/implementation/maintenance-quality/008-code-comment-minimalism-and-house-style-guard.md` | comment corpus 6,852 → 2,048 lines (70.11%), guard on required check path; see `plans/closure/maintenance-quality/008-status.md` |
+| maintenance-quality | M009 code quality review corrective pass | closed | `plans/implementation/maintenance-quality/009-code-quality-review-corrective-pass.md` | review findings implemented/deferred with rationale; required checks and binding suites pass; see `plans/closure/maintenance-quality/009-status.md` |
+| maintenance-quality | M010 deferred code-quality follow-through | closed | `plans/implementation/maintenance-quality/010-deferred-code-quality-follow-through.md` | actionable M009 deferrals implemented; required checks, release rehearsals, and C/Node/Python binding suites pass; see `plans/closure/maintenance-quality/010-status.md` |
 
 ## Orchestration follow-up
 
@@ -97,11 +100,16 @@ No active closure work.
 - Release Distribution M003: `plans/closure/release-distribution/003-status.md`.
 - API/CLI Contract M007–M011: `plans/closure/api-cli-contract/007-status.md`–`011-status.md`; candidate Check, bindings, release drift, and Assurance passed at `57c39be`.
 - Maintenance Quality M007: `plans/closure/maintenance-quality/007-status.md`; candidate Assurance matrix passed at `57c39be`.
+- Maintenance Quality M008: `plans/closure/maintenance-quality/008-status.md`; comment-style guard, 70.11% reduction, and required checks verified locally.
+- Maintenance Quality M009: `plans/closure/maintenance-quality/009-status.md`; review findings implemented or deferred; required checks and C/Node/Python binding suites pass locally.
+- Maintenance Quality M010: `plans/closure/maintenance-quality/010-status.md`; deferred M009 items implemented; required checks, updater/installer rehearsals, and C/Node/Python binding suites pass locally.
 
 Older closure evidence remains in `plans/closure/`, subsystem roadmaps, and flat predecessor status records.
 
 ## Current implementation evidence
 
+- Maintenance Quality M010 working tree (baseline `04fe047d1c423685eb29b00a67fc3ee2177cf3d5`, uncommitted): two-pass tiled LSB peak auxiliary allocation 0 bytes on a 1 MiB image; behavioral release tests and full updater rehearsal pass; unified namespace-aware XMP extraction; canonical legacy metadata path; long-function splits; benchmark live/peak memory metric; Python binding formatting check. `./scripts/check.sh`, rustdoc, release contract scripts, and all C/Node/Python binding suites pass.
+- Maintenance Quality M008–M009 working tree (baseline `04fe047d1c423685eb29b00a67fc3ee2177cf3d5`, uncommitted): `./scripts/check.sh` passes including the comment-style guard (227 files); the Rust comment corpus fell from 6,852 to 2,048 lines (70.11%); C binding 27 Rust tests + 174 native checks, Node 57 Rust + 66 package + typecheck + parity tests, and Python 3 Rust + 83 packaged-wheel pytest tests pass. Deferrals and the pre-existing updater-rehearsal mismatch are recorded in the closure records.
 - Candidate implementation is based on
   `a0c349707aacbad291e523f6b565a65b068df8e6`. The final
   `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0

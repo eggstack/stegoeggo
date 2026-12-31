@@ -1,9 +1,3 @@
-//! Authentication reporting must reflect a check that actually ran.
-//!
-//! A CRC32 payload carries an unkeyed integrity tag. Supplying a MAC key to
-//! the verifier must never turn that payload into an authenticated one, and
-//! the two public status projections must never contradict each other.
-
 use stegoeggo::{
     encode_image, process_image_bytes, verify_image_bytes, verify_image_bytes_detailed,
     verify_image_bytes_report, verify_legal_notice, EvidenceStrength, ImageOutputFormat,
@@ -208,9 +202,6 @@ fn an_unprotected_image_reports_no_integrity_algorithm() {
 
 #[test]
 fn legacy_notice_projection_never_overstates_its_own_facts() {
-    // A caller-built notice can claim any evidence tier. The structured
-    // report derived from it must recompute the tier from the facts it holds
-    // rather than copying the claim.
     let overstated = stegoeggo::NoticeVerification::builder()
         .copyright_holder(Some("Jane Artist".to_string()))
         .stego_status(VerificationStatus::NotFound)

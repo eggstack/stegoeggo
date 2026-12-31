@@ -1,33 +1,4 @@
-//! Self-describing generic frame for bounded carrier payloads.
-//!
-//! The generic frame format is a small TLV-style wrapper that lets callers
-//! recover a payload without retaining the original payload length. It is
-//! purely a convenience for the generic carrier API — it is **not**
-//! StegoEggo's application payload, has no rights-policy semantics, and
-//! does not authenticate the payload against an adversary.
-//!
-//! # CRC32 is corruption detection, not authentication
-//!
-//! The frame CRC32 is a checksum that catches accidental corruption, lossy
-//! re-encoding damage, and carrier truncation. It does **not** prove the
-//! payload was produced by any particular party. Callers needing
-//! authentication should layer HMAC or Ed25519 over the unframed payload
-//! before embedding, not rely on this frame.
-//!
-//! # Layout
-//!
-//! ```text
-//! Offset  Size  Field
-//! 0       2     Magic [0x53, 0x47]
-//! 2       1     Version (=1)
-//! 3       4     Payload length (u32 LE)
-//! 7       4     CRC32 of payload bytes
-//! 11..    N     Payload bytes
-//! ```
-//!
-//! Maximum payload size is 16 MiB. The 11-byte frame header is the
-//! overhead added by `embed_framed` operations, and it is counted in
-//! `payload_bytes` reports.
+//! Self-describing TLV frame for bounded carrier payloads; CRC32 detects accidental corruption only.
 
 /// Magic bytes identifying a framed generic payload: `[0x53, 0x47]` ("SG").
 pub const FRAMED_MAGIC: [u8; 2] = [0x53, 0x47];
@@ -50,22 +21,7 @@ pub struct FrameHeader {
     pub payload_len: usize,
 }
 
-/// Encode arbitrary payload bytes into a framed byte sequence.
-///
-/// The frame format is:
-///
-/// ```text
-/// Offset  Size  Field
-/// 0       2     Magic [0x53, 0x47]
-/// 2       1     Version (=1)
-/// 3       4     Payload length (u32 LE)
-/// 7       4     CRC32 of payload bytes
-/// 11..    N     Payload bytes
-/// ```
-///
-/// # Errors
-///
-/// Returns [`StegoError::InvalidConfig`](crate::StegoError::InvalidConfig) if the payload exceeds [`MAX_FRAME_PAYLOAD`].
+/// Encode payload bytes into a framed sequence; fails with `InvalidConfig` above [`MAX_FRAME_PAYLOAD`].
 pub fn encode(payload: &[u8]) -> Result<Vec<u8>, super::StegoError> {
     if payload.len() > MAX_FRAME_PAYLOAD {
         return Err(super::StegoError::InvalidConfig(format!(
@@ -87,19 +43,7 @@ pub fn encode(payload: &[u8]) -> Result<Vec<u8>, super::StegoError> {
     Ok(buf)
 }
 
-/// Decode a framed byte sequence, verifying the CRC32 checksum.
-///
-/// Returns the payload bytes and the parsed frame header on success.
-///
-/// # Errors
-///
-/// Returns [`StegoError::FrameNotFound`](crate::StegoError::FrameNotFound) if the data is too short for a header.
-/// Returns [`StegoError::MalformedFrame`](crate::StegoError::MalformedFrame) if the magic bytes don't match, the
-/// version is unknown, the declared payload length exceeds bounds, or there
-/// are trailing bytes after the complete frame.
-/// Returns [`StegoError::FrameChecksumMismatch`](crate::StegoError::FrameChecksumMismatch) if the CRC32 doesn't match.
-/// Returns [`StegoError::MalformedFrame`](crate::StegoError::MalformedFrame) if the data is shorter than header +
-/// declared payload length.
+/// Decode a framed sequence and verify its CRC32 checksum, rejecting malformed or trailing data.
 pub fn decode(data: &[u8]) -> Result<(FrameHeader, Vec<u8>), super::StegoError> {
     if data.len() < FRAME_HEADER_SIZE {
         return Err(super::StegoError::FrameNotFound);
@@ -162,18 +106,7 @@ pub fn decode(data: &[u8]) -> Result<(FrameHeader, Vec<u8>), super::StegoError> 
     ))
 }
 
-/// Try to decode just enough of a frame header to determine the total frame
-/// length, without verifying the CRC or allocating the full payload.
-///
-/// Returns `(frame_header, total_frame_length)` on success.
-/// The `total_frame_length` is `FRAME_HEADER_SIZE + payload_len`.
-///
-/// This is useful for extracting the frame prefix from carrier data to
-/// determine how many additional bytes to extract.
-///
-/// # Errors
-///
-/// Same as [`decode`] for header-level failures.
+/// Decode a frame header and total length without verifying the CRC or allocating the payload.
 pub fn decode_prefix(data: &[u8]) -> Result<(FrameHeader, usize), super::StegoError> {
     if data.len() < FRAME_HEADER_SIZE {
         return Err(super::StegoError::FrameNotFound);

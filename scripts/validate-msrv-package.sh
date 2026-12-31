@@ -1,17 +1,5 @@
 #!/usr/bin/env bash
-# validate-msrv-package.sh — Validate packaged crate compiles on MSRV with fresh resolution
-#
-# Packages the library, creates a clean consumer crate, removes lockfiles,
-# and verifies minimal and all-feature consumer configurations on the declared MSRV.
-#
-# Run when changing rust-version, dependencies, default features, optional
-# features, or before a release that includes dependency-resolution changes.
-#
-# Prerequisites: Rust 1.89+ (MSRV), stable toolchain
-#
-# Exit codes:
-#   0 — all checks passed
-#   1 — check failed
+# Validate packaged crate compiles on MSRV with fresh dependency resolution.
 
 set -euo pipefail
 
@@ -49,7 +37,6 @@ PKG_DIR=$(find "$TMPDIR/pkg" -maxdepth 1 -type d -name 'stegoeggo-*' | head -1)
 echo "Package dir: $PKG_DIR"
 echo ""
 
-# Minimal and all-feature configurations
 FEATURE_COMBOS=(
     ""
     "async,signatures,detached-manifest"

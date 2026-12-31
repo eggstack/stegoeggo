@@ -116,9 +116,7 @@ fn apply_timestamp_override(
     override_ts: Option<&str>,
     auto_compute: bool,
 ) -> RightsNotice {
-    // An explicit override always wins: it is the caller's reproducibility
-    // contract and must never be dropped or replaced by a clock read,
-    // regardless of whether any legal content is present.
+    // An explicit override always wins, even without legal content; never replace it with a clock read.
     if let Some(ts) = override_ts {
         return notice.with_notice_applied_at(ts.to_string());
     }

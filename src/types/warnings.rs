@@ -1,66 +1,24 @@
 use super::*;
 
 /// Warning about degraded protection during image processing.
-///
-/// Returned by [`process_image_bytes_with_info`](crate::process_image_bytes_with_info)
-/// and [`process_image_bytes_with_warnings`](crate::process_image_bytes_with_warnings)
-/// when protection was applied with reduced effectiveness or with an advisory
-/// configuration.
-/// For legal defense use cases, callers should check for warnings to understand
-/// what level of protection was actually applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ProtectionWarning {
-    /// No MAC key was configured.
-    ///
-    /// The embedded payload can still detect accidental corruption via CRC32,
-    /// but it is forgeable. Reverse proxies serving adversarial traffic should
-    /// configure a MAC key and verify with the same key.
+    /// No MAC key was configured; the payload is CRC32-protected but forgeable.
     MissingMacKey,
     /// Metadata injection was disabled.
-    ///
-    /// The steganographic payload may still be present, but visible legal/DMI
-    /// markers will not be available to scrapers or downstream evidence tools.
     MetadataInjectionDisabled,
-    /// Progressive JPEG detected — fell back to Q-table seed only.
-    ///
-    /// Full F5 DCT steganography was not applied because the JPEG uses
-    /// progressive encoding, which the transcoder cannot decode. Only the
-    /// seed was stored in quantization tables. This provides weaker protection
-    /// than the standard DCT steganography path.
+    /// Progressive JPEG detected; only a Q-table seed was embedded.
     ProgressiveJpegFallback,
-    /// JPEG output was requested.
-    ///
-    /// The protection is efficient for byte-preserving JPEG serving through the
-    /// stegoeggo fast path, but generic downstream JPEG re-encoding destroys
-    /// COM/APP metadata, Q-table seed bits, and DCT payload evidence.
+    /// JPEG output was requested; downstream re-encoding may strip protection.
     JpegReencodeFragile,
     /// Image is too small for LSB steganographic embedding.
-    ///
-    /// The payload requires more pixels than the image provides. No LSB payload
-    /// was embedded. Only metadata markers (and Q-table seeds for JPEG) were applied.
-    /// Use a larger image or a smaller payload to enable steganographic protection.
     LsbCapacitySkipped,
-    /// JPEG DCT coefficients insufficient for full F5 embedding.
-    ///
-    /// The image has too few DCT coefficients (e.g., a very small or heavily
-    /// compressed JPEG) to embed the full payload. Only the seed was stored in
-    /// quantization tables. This provides weaker protection than the standard
-    /// DCT steganography path.
+    /// JPEG DCT coefficients are insufficient for full F5 embedding.
     DctCapacityInsufficient,
-    /// Legal claims were explicitly disabled while legal metadata is present.
-    ///
-    /// The caller set `inject_legal_claims` to `false` but also provided
-    /// non-empty [`LegalMetadata`]. This is contradictory: legal metadata
-    /// should not be provided if injection is not desired. The legal metadata
-    /// will be silently ignored.
+    /// Legal claims were disabled while legal metadata is present.
     ContradictoryLegalClaims,
-    /// `ProhibitedSeeConstraints` policy was selected without providing constraints.
-    ///
-    /// The DMI value is `ProhibitedSeeConstraints` but no `ai_constraints` or
-    /// `web_statement_of_rights` was provided. The output will emit the
-    /// `plus:DataMining` URI but no `plus:OtherConstraints` property. For strict
-    /// evidence profiles this should be treated as an error.
+    /// `ProhibitedSeeConstraints` policy selected without constraints.
     MissingRightsConstraints,
 }
 

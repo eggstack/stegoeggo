@@ -150,7 +150,6 @@ mod cli_detached_verification {
         (code, stdout, stderr)
     }
 
-    // B5.1: keygen creates a private/public pair
     #[test]
     fn b5_1_keygen_creates_key_pair() {
         let tmp = tempfile::tempdir().unwrap();
@@ -187,7 +186,6 @@ mod cli_detached_verification {
         );
     }
 
-    // B5.2-3: Create manifest, sign it, verify with correct key → exit 0
     #[test]
     fn b5_2_sign_and_verify_exits_0() {
         let tmp = tempfile::tempdir().unwrap();
@@ -203,7 +201,6 @@ mod cli_detached_verification {
 
         create_manifest_json(&image_path, &manifest_path, None);
 
-        // sign
         let (code, stdout, stderr) = run_cli(&[
             "sign",
             "--manifest",
@@ -216,7 +213,6 @@ mod cli_detached_verification {
         assert_eq!(code, 0, "sign should succeed: {}", stderr);
         assert!(stdout.contains("signed"), "should confirm signing");
 
-        // verify with correct key → exit 0
         let (code, stdout, _) = run_cli(&[
             "verify-manifest",
             "--manifest",
@@ -234,7 +230,6 @@ mod cli_detached_verification {
         );
     }
 
-    // B5.5: Verification without --key → exit 4 (untrusted)
     #[test]
     fn b5_3_verify_without_key_exits_4() {
         let tmp = tempfile::tempdir().unwrap();
@@ -261,7 +256,6 @@ mod cli_detached_verification {
         ]);
         assert_eq!(code, 0);
 
-        // verify without --key → exit 4 (untrusted)
         let (code, stdout, _) = run_cli(&[
             "verify-manifest",
             "--manifest",
@@ -280,7 +274,6 @@ mod cli_detached_verification {
         );
     }
 
-    // B5.6: Verification with wrong public key → exit 3 or 4
     #[test]
     fn b5_4_verify_with_wrong_key_exits_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
@@ -331,7 +324,6 @@ mod cli_detached_verification {
         );
     }
 
-    // B5.7: Tampered manifest signature → not exit 0
     #[test]
     fn b5_5_tampered_signature_not_exit_0() {
         let tmp = tempfile::tempdir().unwrap();
@@ -359,7 +351,6 @@ mod cli_detached_verification {
         ]);
         assert_eq!(code, 0);
 
-        // tamper with the signature bytes
         let mut manifest: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&signed_manifest_path).unwrap()).unwrap();
         if let Some(sigs) = manifest["signatures"].as_array_mut() {
@@ -393,7 +384,6 @@ mod cli_detached_verification {
         );
     }
 
-    // B5.8: Modified image → exit 3 (binding failure)
     #[test]
     fn b5_6_modified_image_exits_3() {
         let tmp = tempfile::tempdir().unwrap();
@@ -456,7 +446,6 @@ mod cli_detached_verification {
         );
     }
 
-    // B5.9: HMAC embedded reference without --payload-key → exit 3 or 4
     #[test]
     fn b5_7_hmac_embedded_reference_without_key_exits_3() {
         let tmp = tempfile::tempdir().unwrap();
@@ -507,7 +496,6 @@ mod cli_detached_verification {
         assert!(code == 3 || code == 4, "expected exit 3 or 4, got {}", code);
     }
 
-    // B5.13: JSON and human-readable overall outcomes agree
     #[test]
     fn b5_8_json_and_human_outcomes_agree() {
         let tmp = tempfile::tempdir().unwrap();
@@ -534,7 +522,6 @@ mod cli_detached_verification {
         ]);
         assert_eq!(code, 0);
 
-        // human-readable
         let (code_h, stdout_h, _) = run_cli(&[
             "verify-manifest",
             "--manifest",
@@ -545,7 +532,6 @@ mod cli_detached_verification {
             key_dir.join("key_public.pem").to_str().unwrap(),
         ]);
 
-        // JSON
         let (code_j, stdout_j, _) = run_cli(&[
             "--json",
             "verify-manifest",
@@ -578,7 +564,6 @@ mod cli_detached_verification {
         );
     }
 
-    // B5.7: Replacing manifest public-key bytes while retaining trusted key ID cannot produce success
     #[test]
     fn b5_9_replaced_pubkey_bytes_cannot_produce_success() {
         let tmp = tempfile::tempdir().unwrap();
@@ -660,7 +645,6 @@ mod cli_detached_verification {
         );
     }
 
-    // B5.9: CRC embedded reference succeeds without --payload-key
     #[test]
     fn b5_10_crc_embedded_reference_succeeds_without_key() {
         let tmp = tempfile::tempdir().unwrap();
@@ -739,7 +723,6 @@ mod cli_detached_verification {
         );
     }
 
-    // B5.11: Correct --payload-key succeeds for HMAC embedded reference
     #[test]
     fn b5_11_correct_payload_key_succeeds() {
         let tmp = tempfile::tempdir().unwrap();
@@ -819,7 +802,6 @@ mod cli_detached_verification {
         assert_eq!(code, 0, "correct --payload-key should succeed: {}", stdout);
     }
 
-    // B5.12: Wrong --payload-key exits 3
     #[test]
     fn b5_12_wrong_payload_key_exits_3() {
         let tmp = tempfile::tempdir().unwrap();
@@ -916,7 +898,6 @@ mod cli_detached_verification {
         );
     }
 
-    // Case G: Malformed caller key → exit non-zero (CLI returns 1 for parse errors)
     #[test]
     fn b5_13_malformed_caller_key_exits_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
@@ -962,7 +943,6 @@ mod cli_detached_verification {
         );
     }
 
-    // Case H: Duplicate manifest key IDs → exit non-zero
     #[test]
     fn b5_14_duplicate_key_ids_exits_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1024,7 +1004,6 @@ mod cli_detached_verification {
         );
     }
 
-    // Case C: Attacker self-consistent substitution → exit non-zero
     #[test]
     fn b5_15_attacker_self_consistent_substitution_exits_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1161,6 +1140,163 @@ mod cli_detached_verification {
             "duplicate signature records should not exit 0, got {}. stderr: {}",
             code,
             stderr
+        );
+    }
+
+    #[test]
+    fn malformed_pem_and_wrong_length_hex_keys_are_config_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let image_path = tmp.path().join("test.png");
+        let manifest_path = tmp.path().join("manifest.json");
+        let signed_manifest_path = tmp.path().join("manifest_signed.json");
+        let key_dir = tmp.path().join("keys");
+
+        create_test_png(&image_path);
+        let (code, _, stderr) = run_cli(&[
+            "keygen",
+            "--output-dir",
+            key_dir.to_str().unwrap(),
+            "--key-id",
+            "test-key",
+        ]);
+        assert_eq!(code, 0, "keygen failed: {stderr}");
+        create_manifest_json(&image_path, &manifest_path, None);
+        let (code, _, stderr) = run_cli(&[
+            "sign",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--key",
+            key_dir.join("key_private.pem").to_str().unwrap(),
+            "--output",
+            signed_manifest_path.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 0, "sign failed: {stderr}");
+
+        let short_private = tmp.path().join("short_private.pem");
+        fs::write(
+            &short_private,
+            "-----BEGIN STEGOEGGO PRIVATE KEY-----\nkey_id:test-key\ndeadbeef\n-----END STEGOEGGO PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        let (code, _, stderr) = run_cli(&[
+            "sign",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--key",
+            short_private.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 2, "wrong-length private key: {stderr}");
+        assert!(
+            stderr.contains("Private key must be 32 bytes"),
+            "unexpected stderr: {stderr}"
+        );
+
+        let malformed_private = tmp.path().join("malformed_private.pem");
+        fs::write(&malformed_private, "not-a-valid-key").unwrap();
+        let (code, _, stderr) = run_cli(&[
+            "sign",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--key",
+            malformed_private.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 2, "malformed private key: {stderr}");
+        assert!(
+            stderr.contains("Invalid hex key data"),
+            "unexpected stderr: {stderr}"
+        );
+
+        let short_public = tmp.path().join("short_public.pem");
+        fs::write(
+            &short_public,
+            "-----BEGIN STEGOEGGO PUBLIC KEY-----\nkey_id:test-key\ndeadbeef\n-----END STEGOEGGO PUBLIC KEY-----\n",
+        )
+        .unwrap();
+        let (code, _, stderr) = run_cli(&[
+            "verify-manifest",
+            "--manifest",
+            signed_manifest_path.to_str().unwrap(),
+            "--image",
+            image_path.to_str().unwrap(),
+            "--key",
+            short_public.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 2, "wrong-length public key: {stderr}");
+        assert!(
+            stderr.contains("Public key must be 32 bytes, got 4"),
+            "unexpected stderr: {stderr}"
+        );
+
+        let malformed_public = tmp.path().join("malformed_public.pem");
+        fs::write(&malformed_public, "not-a-valid-key").unwrap();
+        let (code, _, stderr) = run_cli(&[
+            "verify-manifest",
+            "--manifest",
+            signed_manifest_path.to_str().unwrap(),
+            "--image",
+            image_path.to_str().unwrap(),
+            "--key",
+            malformed_public.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 2, "malformed public key: {stderr}");
+        assert!(
+            stderr.contains("Invalid hex in public key file"),
+            "unexpected stderr: {stderr}"
+        );
+    }
+
+    #[test]
+    fn oversized_key_files_are_rejected_as_config_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let image_path = tmp.path().join("test.png");
+        let manifest_path = tmp.path().join("manifest.json");
+        let signed_manifest_path = tmp.path().join("manifest_signed.json");
+        let key_dir = tmp.path().join("keys");
+
+        create_test_png(&image_path);
+        let (code, _, stderr) = run_cli(&["keygen", "--output-dir", key_dir.to_str().unwrap()]);
+        assert_eq!(code, 0, "keygen failed: {stderr}");
+        create_manifest_json(&image_path, &manifest_path, None);
+        let (code, _, stderr) = run_cli(&[
+            "sign",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--key",
+            key_dir.join("key_private.pem").to_str().unwrap(),
+            "--output",
+            signed_manifest_path.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 0, "sign failed: {stderr}");
+
+        let oversized = tmp.path().join("oversized.key");
+        fs::write(&oversized, "ab".repeat(2049)).unwrap();
+
+        let (code, _, stderr) = run_cli(&[
+            "sign",
+            "--manifest",
+            manifest_path.to_str().unwrap(),
+            "--key",
+            oversized.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 2, "oversized private key: {stderr}");
+        assert!(
+            stderr.contains("exceeds the 4096-byte limit"),
+            "unexpected stderr: {stderr}"
+        );
+
+        let (code, _, stderr) = run_cli(&[
+            "verify-manifest",
+            "--manifest",
+            signed_manifest_path.to_str().unwrap(),
+            "--image",
+            image_path.to_str().unwrap(),
+            "--key",
+            oversized.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 2, "oversized public key: {stderr}");
+        assert!(
+            stderr.contains("exceeds the 4096-byte limit"),
+            "unexpected stderr: {stderr}"
         );
     }
 }

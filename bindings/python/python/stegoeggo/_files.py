@@ -1,15 +1,9 @@
-"""Failure-safe file helpers for the Python binding.
-
-These helpers stay above the native extension so the Rust layer only deals in
-bytes, requests, reports, and structured exceptions. The same-directory
-temporary file + ``os.replace`` pattern guarantees that the destination is
-either the new bytes or the original bytes — never a truncated or partially
-written file.
-"""
+"""Failure-safe file helpers for the Python binding."""
 
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from pathlib import Path
 from typing import Optional
@@ -22,6 +16,10 @@ _TEMP_PREFIX = ".stegoeggo-"
 def _atomic_write_bytes(target: Path, data: bytes) -> None:
     target_dir = target.parent
     target_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        existing_mode = stat.S_IMODE(target.stat().st_mode)
+    except OSError:
+        existing_mode = None
     fd, tmp_name = tempfile.mkstemp(prefix=_TEMP_PREFIX, suffix=".tmp", dir=str(target_dir))
     tmp_path = Path(tmp_name)
     try:
@@ -29,6 +27,8 @@ def _atomic_write_bytes(target: Path, data: bytes) -> None:
             fp.write(data)
             fp.flush()
             os.fsync(fp.fileno())
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
         os.replace(tmp_path, target)
     except BaseException:
         try:
@@ -45,17 +45,8 @@ def protect_file(
 ) -> None:
     """Protect an encoded image on disk.
 
-    The bytes are processed in full before any write to the destination. The
-    completed output is staged as a same-directory temporary file and only
-    swapped into place with :func:`os.replace` after a successful ``fsync``,
-    so the destination either contains the original bytes or the new bytes —
-    never a truncated or partially replaced file. On any failure the original
-    file is untouched and any leftover temporary file is best-effort cleaned
-    up.
-
-    ``output_path`` is optional: when supplied, the protected bytes are
-    written to that path and the input ``path`` is never mutated. When
-    omitted, the protected bytes replace the input file in place.
+    Writes atomically to ``output_path`` when supplied, otherwise replaces
+    ``path`` in place; on any failure the destination keeps its original bytes.
     """
     src = Path(path)
     dst = Path(output_path) if output_path is not None else src

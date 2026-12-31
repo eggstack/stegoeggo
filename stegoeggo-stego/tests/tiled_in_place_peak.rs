@@ -1,5 +1,3 @@
-//! Peak auxiliary allocation regression test for tiled in-place embedding.
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -76,6 +74,10 @@ fn tiled_in_place_peak_aux_stays_far_below_image_bytes() {
     assert!(
         peak < image_bytes / 4,
         "peak aux {peak} exceeds a quarter of image bytes {image_bytes}"
+    );
+    assert_eq!(
+        peak, 0,
+        "tiled in-place embedding should not allocate auxiliary bytes"
     );
     let recovered = lsb::extract_tiled(&image, payload.len(), &config, 64).unwrap();
     assert_eq!(recovered, payload);

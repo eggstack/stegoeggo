@@ -7,9 +7,6 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
-    // Exercise the JPEG header parser
     let _ = stegoeggo::parse_jpeg_for_fuzz(data);
-
-    // Also exercise the progressive detection
     let _ = stegoeggo::is_progressive_jpeg(data);
 });

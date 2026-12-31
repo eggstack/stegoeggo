@@ -8,10 +8,7 @@ use stegoeggo::{
     RightsPolicy as RustRightsPolicy, VerificationStatus as RustStatus,
 };
 
-/// The rights policy written into the output metadata.
-///
-/// This is the canonical `RightsPolicy` domain model; it is never inferred
-/// from intensity, format, or channel selection.
+/// The canonical rights policy, never inferred from intensity, format, or channels.
 #[napi(string_enum)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightsPolicy {
@@ -149,9 +146,7 @@ pub enum ImageOutputFormat {
 }
 
 impl ImageOutputFormat {
-    /// The canonical lowercase file extension for this format. Mirrors
-    /// `stegoeggo::ImageOutputFormat::extension()`, which returns `jpg` for
-    /// JPEG.
+    /// The canonical lowercase extension (`jpg` for JPEG).
     #[must_use]
     pub fn extension(self) -> &'static str {
         match self {
@@ -313,15 +308,10 @@ pub enum HiddenMarkerKind {
     Tiled,
 }
 
-/// Hidden-marker configuration.
-///
-/// Use the static factories rather than a bare object literal: `tileSize` is
-/// only meaningful for the `tiled` kind and is validated against the canonical
-/// `32..=1024` range.
+/// Hidden-marker configuration; construct via the static factories, which validate `tileSize`.
 #[napi]
 #[derive(Clone, Debug)]
 pub struct HiddenMarkerMode {
-    /// The canonical Rust value owned by this mode.
     pub(crate) inner: RustHiddenMarker,
 }
 
@@ -351,8 +341,7 @@ impl HiddenMarkerMode {
         }
     }
 
-    /// Crop-resistant tiled hidden marker. `tileSize` must be within the
-    /// canonical `32..=1024` range.
+    /// Crop-resistant tiled hidden marker with `tileSize` in `32..=1024`.
     #[napi(factory)]
     pub fn tiled(tile_size: f64) -> Result<Self> {
         let tile_size = crate::numeric::to_u32("hiddenMarkerMode.tileSize", tile_size)?;
@@ -508,6 +497,9 @@ impl From<stegoeggo::EvidenceStrength> for EvidenceStrength {
 #[napi(string_enum)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldSource {
+    /// No value was found for this field.
+    #[napi(value = "unavailable")]
+    Unavailable,
     /// Extracted from XMP metadata.
     #[napi(value = "xmp")]
     Xmp,
@@ -526,6 +518,12 @@ pub enum FieldSource {
     /// Extracted from a detached manifest.
     #[napi(value = "detachedManifest")]
     DetachedManifest,
+    /// Supplied directly by the caller.
+    #[napi(value = "callerSupplied")]
+    CallerSupplied,
+    /// Computed or derived.
+    #[napi(value = "computed")]
+    Computed,
     /// Extracted from JPEG quantization table seed bits.
     #[napi(value = "qTableSeed")]
     QTableSeed,
@@ -534,14 +532,15 @@ pub enum FieldSource {
 impl From<stegoeggo::verification::FieldSource> for FieldSource {
     fn from(value: stegoeggo::verification::FieldSource) -> Self {
         match value {
+            stegoeggo::verification::FieldSource::Unavailable => Self::Unavailable,
             stegoeggo::verification::FieldSource::Xmp => Self::Xmp,
             stegoeggo::verification::FieldSource::Legacy => Self::Legacy,
             stegoeggo::verification::FieldSource::EmbeddedPayloadV1 => Self::EmbeddedPayloadV1,
             stegoeggo::verification::FieldSource::EmbeddedPayloadV2 => Self::EmbeddedPayloadV2,
             stegoeggo::verification::FieldSource::EmbeddedPayloadV3 => Self::EmbeddedPayloadV3,
             stegoeggo::verification::FieldSource::DetachedManifest => Self::DetachedManifest,
-            #[allow(unreachable_patterns)]
-            _ => Self::Xmp,
+            stegoeggo::verification::FieldSource::CallerSupplied => Self::CallerSupplied,
+            stegoeggo::verification::FieldSource::Computed => Self::Computed,
         }
     }
 }
@@ -706,6 +705,26 @@ mod tests {
         ] {
             let rust = mode.inner;
             assert_eq!(HiddenMarkerMode::from(rust).inner, rust);
+        }
+    }
+
+    #[test]
+    fn field_source_projects_all_canonical_variants() {
+        use stegoeggo::verification::FieldSource as RustSource;
+
+        let cases = [
+            (RustSource::Unavailable, FieldSource::Unavailable),
+            (RustSource::Xmp, FieldSource::Xmp),
+            (RustSource::Legacy, FieldSource::Legacy),
+            (RustSource::EmbeddedPayloadV1, FieldSource::EmbeddedPayloadV1),
+            (RustSource::EmbeddedPayloadV2, FieldSource::EmbeddedPayloadV2),
+            (RustSource::EmbeddedPayloadV3, FieldSource::EmbeddedPayloadV3),
+            (RustSource::DetachedManifest, FieldSource::DetachedManifest),
+            (RustSource::CallerSupplied, FieldSource::CallerSupplied),
+            (RustSource::Computed, FieldSource::Computed),
+        ];
+        for (rust, node) in cases {
+            assert_eq!(FieldSource::from(rust), node);
         }
     }
 

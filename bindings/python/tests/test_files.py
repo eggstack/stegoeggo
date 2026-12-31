@@ -1,5 +1,7 @@
 """Tests for the failure-safe file helpers and output-path option."""
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -120,6 +122,27 @@ def test_atomic_write_replaces_existing_file(tmp_path):
     target.write_bytes(b"original-contents")
     _files._atomic_write_bytes(target, b"new-contents")
     assert target.read_bytes() == b"new-contents"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
+def test_protect_file_in_place_preserves_existing_mode(tmp_path):
+    src = tmp_path / "in.png"
+    src.write_bytes(_fixture("canonical_independent.png"))
+    os.chmod(src, 0o640)
+
+    stegoeggo.protect_file(str(src), _metadata_request())
+
+    assert stat.S_IMODE(src.stat().st_mode) == 0o640
+    assert stegoeggo.verify_file(str(src)).rights_found is True
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
+def test_atomic_write_preserves_existing_mode(tmp_path):
+    target = tmp_path / "out.bin"
+    target.write_bytes(b"original-contents")
+    os.chmod(target, 0o640)
+    _files._atomic_write_bytes(target, b"new-contents")
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
 
 
 def test_atomic_write_leaves_no_temp_files(tmp_path):

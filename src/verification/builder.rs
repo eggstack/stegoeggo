@@ -93,7 +93,6 @@ impl VerificationReportBuilder {
     }
 }
 
-/// Default implementation delegates to [`VerificationReportBuilder::new`].
 impl Default for VerificationReportBuilder {
     fn default() -> Self {
         Self::new()

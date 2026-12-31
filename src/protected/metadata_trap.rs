@@ -1,6 +1,9 @@
 use crate::error::{Error, Result};
 use crate::traits::Protector;
-use crate::types::{ImageOutputFormat, MetadataUpdatePolicy, ProtectionContext, ProtectionLevel};
+use crate::types::{
+    ImageOutputFormat, MetadataUpdatePolicy, ProtectionContext, ProtectionLevel,
+    DEFAULT_OUTPUT_FORMAT,
+};
 use image::DynamicImage;
 use std::borrow::Cow;
 
@@ -25,13 +28,6 @@ use crate::types::{DmiValue, LegalMetadata, RightsNotice};
 use crc32fast::Hasher as Crc32Hasher;
 
 /// Metadata injection protector for the Light protection level.
-///
-/// Injects rights-reservation markers into image headers: tEXt/iTXt chunks for PNG,
-/// COM/XMP markers for JPEG, and EXIF/XML for WebP. Also embeds the protection
-/// seed in metadata for later extraction.
-///
-/// When used through the pipeline at `Light` level, operates on bytes (encode,
-/// inject metadata, decode) so that metadata survives in the byte output.
 pub struct RightsMetadataProtector;
 
 impl RightsMetadataProtector {
@@ -62,15 +58,7 @@ impl Default for RightsMetadataProtector {
 }
 
 impl Protector for RightsMetadataProtector {
-    /// # Warning
-    ///
-    /// This method returns the image **unchanged**. Metadata injection operates at the
-    /// byte level (PNG tEXt chunks, JPEG COM/APP markers, WebP XMP chunks) and cannot
-    /// be preserved through the `DynamicImage` encode/decode cycle.
-    ///
-    /// Use [`apply_bytes`](Protector::apply_bytes) for byte-level metadata injection,
-    /// or use the [`ProtectionPipeline`](crate::ProtectionPipeline) which routes
-    /// metadata correctly via `process_bytes` or `apply_light_bytes`.
+    /// Returns the image unchanged; metadata injection requires [`Protector::apply_bytes`].
     fn apply<'a>(
         &self,
         img: &'a DynamicImage,
@@ -101,19 +89,12 @@ impl Protector for RightsMetadataProtector {
 }
 
 impl RightsMetadataProtector {
-    /// Extract the protection seed from image metadata.
-    ///
-    /// Parses PNG tEXt/iTXt chunks, JPEG COM/XMP markers, or WebP metadata
-    /// looking for the `X-Protection-Seed` key. Returns `None` if no seed is found
-    /// or the image format is unrecognized.
+    /// Extract the protection seed from image metadata, if present.
     pub fn extract_seed_from_image(img_bytes: &[u8]) -> Option<u64> {
         Self::extract_seed_from_image_with_limits(img_bytes, None)
     }
 
-    /// Extract the protection seed from image metadata, with optional resource limits.
-    ///
-    /// When limits are provided, chunk/segment iteration is bounded to prevent
-    /// resource exhaustion on malicious inputs.
+    /// Extract the protection seed, bounding scans by optional resource limits.
     pub fn extract_seed_from_image_with_limits(
         img_bytes: &[u8],
         limits: Option<&crate::ResourceLimits>,
@@ -121,12 +102,7 @@ impl RightsMetadataProtector {
         Self::extract_seed_from_image_with_limits_truncated(img_bytes, limits).0
     }
 
-    /// Extract the protection seed from image metadata, reporting limit truncation.
-    ///
-    /// Like [`extract_seed_from_image_with_limits`](Self::extract_seed_from_image_with_limits),
-    /// but also reports whether a resource limit truncated the scan before a
-    /// seed could be found. When `truncated` is true, `None` must not be read
-    /// as "unprotected" — the seed-bearing marker may lie past the limit.
+    /// Extract the seed and truncation flag; when truncated, `None` does not prove the image is unprotected.
     pub fn extract_seed_from_image_with_limits_truncated(
         img_bytes: &[u8],
         limits: Option<&crate::ResourceLimits>,
@@ -153,18 +129,17 @@ impl RightsMetadataProtector {
 impl RightsMetadataProtector {
     #[doc(hidden)]
     pub fn inject_bytes(&self, img_bytes: &[u8], ctx: &ProtectionContext) -> Result<Vec<u8>> {
-        let Some(spec) = self.spec_from_legacy(ctx, img_bytes) else {
-            return Ok(img_bytes.to_vec());
-        };
-        self.execute_resolved_write(img_bytes, &spec)
+        let level = ctx.protection_level().unwrap_or(ProtectionLevel::Light);
+        let input_format = ctx
+            .input_format()
+            .or_else(|| ImageOutputFormat::from_magic_bytes(img_bytes))
+            .unwrap_or(DEFAULT_OUTPUT_FORMAT);
+        let request = crate::request_from_legacy(level, ctx);
+        let plan = crate::resolve_request(&request, input_format)?;
+        self.inject_bytes_from_plan(img_bytes, &plan)
     }
 
     /// Inject metadata bytes using a resolved plan directly.
-    ///
-    /// This is the canonical plan-aware entry point that avoids reconstructing
-    /// a full `ProtectionContext`. It uses `plan.effective_notice()` directly
-    /// (already normalized during resolution) and reads format/policy/limits
-    /// from the plan fields.
     pub fn inject_bytes_from_plan(
         &self,
         img_bytes: &[u8],
@@ -311,8 +286,6 @@ mod tests {
         crate::util::image::encode_image(img, image::ImageFormat::WebP).unwrap()
     }
 
-    // ── Date computation ──────────────────────────────────────────────
-
     #[test]
     fn common_png_rights_keywords_are_not_stego_owned() {
         for key in [b"Copyright".as_slice(), b"Creator", b"UsageTerms"] {
@@ -404,8 +377,6 @@ mod tests {
         assert!(!RightsMetadataProtector::new()
             .has_stego_owned_metadata(&jpeg, ImageOutputFormat::Jpeg,));
     }
-
-    // ── Metadata generation ───────────────────────────────────────────
 
     #[test]
     fn generate_rights_metadata_with_seed() {
@@ -615,8 +586,6 @@ mod tests {
         );
     }
 
-    // ── PNG injection + extraction ────────────────────────────────────
-
     #[test]
     fn png_inject_produces_valid_png() {
         let protector = RightsMetadataProtector::new();
@@ -717,7 +686,6 @@ mod tests {
         let extracted = RightsMetadataProtector::extract_seed_from_png(&result, None);
         assert!(extracted.is_none());
 
-        // Now with seed in metadata
         let metadata_with_seed = vec![
             (b"X-Protection-Seed".to_vec(), b"12345".to_vec()),
             (b"Other".to_vec(), b"Value".to_vec()),
@@ -742,7 +710,6 @@ mod tests {
                 None,
             )
             .unwrap();
-        // XMP is injected as iTXt chunk with "XML:com.adobe.xmp" keyword
         assert!(result.len() > png.len());
     }
 
@@ -983,8 +950,6 @@ mod tests {
         assert_eq!(decoded.to_rgb8(), make_test_image().to_rgb8());
     }
 
-    // ── JPEG injection + extraction ───────────────────────────────────
-
     #[test]
     fn jpeg_inject_produces_valid_jpeg() {
         let protector = RightsMetadataProtector::new();
@@ -1110,7 +1075,6 @@ mod tests {
             .inject_text_chunks_jpeg(&jpeg, &metadata, None, None, None)
             .unwrap();
 
-        // Should contain COM marker (0xFFFE)
         assert!(result.windows(2).any(|w| w == [0xFF, 0xFE]));
     }
 
@@ -1127,10 +1091,6 @@ mod tests {
         assert!(result.is_err());
     }
 
-    /// Regression test for an out-of-bounds slice panic discovered by the fuzz
-    /// harness in `fuzz/fuzz_targets/pipeline_bytes.rs`. A JPEG with an unknown
-    /// marker (FF 0A) whose segment_len field (0x3100) exceeds the buffer must
-    /// return an `Error::ImageTruncated` / `Error::Metadata`, not panic.
     #[test]
     fn jpeg_malformed_segment_length_does_not_panic() {
         let protector = RightsMetadataProtector::new();
@@ -1168,8 +1128,6 @@ mod tests {
         );
         assert!(result.is_err(), "segment_len near u16::MAX must error");
     }
-
-    // ── WebP injection + extraction ───────────────────────────────────
 
     #[test]
     fn webp_inject_produces_valid_webp() {
@@ -1212,8 +1170,6 @@ mod tests {
         let base = encode_webp(&make_test_image());
         assert_eq!(&base[0..4], b"RIFF");
         assert!(base.len() >= 12);
-        // The image crate emits simple (non-VP8X) lossless WebP; append a
-        // VP8X header chunk so VP8X flag fix-up can be exercised.
         let mut out = Vec::new();
         out.extend_from_slice(b"RIFF");
         out.extend_from_slice(&[0, 0, 0, 0]);
@@ -1283,8 +1239,6 @@ mod tests {
         assert_eq!(riff_size, stripped.len() - 8);
     }
 
-    // ── Seed extraction dispatch ──────────────────────────────────────
-
     #[test]
     fn extract_seed_dispatches_png() {
         let protector = RightsMetadataProtector::new();
@@ -1343,8 +1297,6 @@ mod tests {
         );
     }
 
-    // ── Protector trait ───────────────────────────────────────────────
-
     #[test]
     fn protector_name() {
         let p = RightsMetadataProtector::new();
@@ -1360,8 +1312,6 @@ mod tests {
     #[test]
     fn protector_modifies_pixels() {
         let p = RightsMetadataProtector::new();
-        // Default is true; RightsMetadataProtector doesn't override.
-        // apply() re-encodes the image which may alter pixel data.
         assert!(p.modifies_pixels());
     }
 
@@ -1384,7 +1334,6 @@ mod tests {
         let ctx = ProtectionContext::new(0.5, 42);
         let result = p.apply_bytes(&png, &ctx).unwrap();
 
-        // Metadata should be preserved in byte output
         let extracted = RightsMetadataProtector::extract_seed_from_image(&result);
         assert_eq!(extracted, Some(42));
     }
@@ -1394,13 +1343,10 @@ mod tests {
         let p = RightsMetadataProtector::new();
         let img = make_test_image();
         let png = encode_png(&img);
-        // Pass inject_metadata=false to skip metadata injection
         let ctx = ProtectionContext::new(0.5, 42).with_metadata_injection(false);
         let result = p.apply_bytes(&png, &ctx).unwrap();
         assert_eq!(result, png);
     }
-
-    // ── Legal metadata injection ──────────────────────────────────────
 
     #[test]
     fn legal_metadata_all_fields() {
@@ -1430,7 +1376,6 @@ mod tests {
         let copyright = metadata.iter().find(|(k, _)| k == b"Copyright").unwrap();
         assert!(String::from_utf8_lossy(&copyright.1).contains("Author"));
 
-        // Contact should not be present
         assert!(!metadata.iter().any(|(k, _)| k == b"Contact"));
     }
 
@@ -1444,8 +1389,6 @@ mod tests {
             "no fields should be emitted when legal metadata is None"
         );
     }
-
-    // ── Edge cases ────────────────────────────────────────────────────
 
     #[test]
     fn inject_empty_metadata_jpeg() {
@@ -1466,8 +1409,6 @@ mod tests {
             .unwrap();
         assert_eq!(result, webp);
     }
-
-    // ── Standards compliance ──────────────────────────────────────────
 
     #[test]
     fn webp_xmp_chunk_uses_correct_fourcc() {
@@ -1792,8 +1733,6 @@ mod tests {
         assert_eq!(level, 2);
         assert_eq!(intensity, 50);
     }
-
-    // ── Seed placement ───────────────────────────────────────────────
 
     fn png_text_keys(png: &[u8]) -> Vec<Vec<u8>> {
         let mut keys = Vec::new();

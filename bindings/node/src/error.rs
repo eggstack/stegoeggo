@@ -1,10 +1,7 @@
 use napi_derive::napi;
 use stegoeggo::Error as RustError;
 
-/// Stable machine-readable failure codes for the Node binding.
-///
-/// These strings are the public `error.code` contract. They are
-/// compatibility-sensitive once the first npm publication exists.
+/// Stable machine-readable failure codes; `error.code` is a compatibility contract.
 #[napi(string_enum)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -59,15 +56,13 @@ impl AsRef<str> for ErrorCode {
     }
 }
 
-/// The binding's own error type. `error.code` is one of the stable
-/// `ERR_STEGOEGGO_*` values rather than a raw Node-API status.
+/// The binding's error type carrying a stable `ERR_STEGOEGGO_*` code.
 pub type BindingError = napi::Error<ErrorCode>;
 
 /// Binding result type carrying a stable `ERR_STEGOEGGO_*` code.
 pub type Result<T> = std::result::Result<T, BindingError>;
 
-/// Builds a native error whose JavaScript `code` is one of the stable
-/// `ERR_STEGOEGGO_*` values.
+/// Builds a native error carrying a stable `ERR_STEGOEGGO_*` code.
 pub fn binding_error(code: ErrorCode, message: impl Into<String>) -> BindingError {
     napi::Error::new(code, message.into())
 }
@@ -77,11 +72,7 @@ pub fn config_error(message: impl Into<String>) -> BindingError {
     binding_error(ErrorCode::InvalidConfig, message)
 }
 
-/// Structured native error payload projected out of a canonical Rust failure.
-///
-/// The public JavaScript error is built from this DTO by the package's thin
-/// wrapper so that `code` and the structured fields survive Promise rejection.
-/// Field values are `null` when the canonical variant does not carry them.
+/// Structured native error payload projected from a canonical Rust failure.
 #[napi(object, use_nullable = true, object_from_js = false)]
 pub struct NativeError {
     /// Stable machine-readable code.
@@ -113,10 +104,7 @@ pub struct NativeError {
 }
 
 impl NativeError {
-    /// Projects a canonical Rust error into the structured binding DTO.
-    ///
-    /// Unknown future non-exhaustive variants fall back to
-    /// `ERR_STEGOEGGO_INTERNAL` without inventing structured facts.
+    /// Projects a canonical Rust error; unknown variants fall back to `ERR_STEGOEGGO_INTERNAL`.
     #[must_use]
     pub fn from_rust(error: &RustError) -> Self {
         let message = error.to_string();

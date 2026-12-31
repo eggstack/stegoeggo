@@ -130,7 +130,7 @@ impl From<&RustRights> for RightsVerification {
             creator: value.creator().map(ToString::to_string),
             contact: value.contact().map(ToString::to_string),
             rights_url: value.rights_url().map(ToString::to_string),
-            license_url: value.rights_url().map(ToString::to_string),
+            license_url: value.license_url().map(ToString::to_string),
             usage_terms: value.usage_terms().map(ToString::to_string),
             ai_constraints: value.ai_constraints().map(ToString::to_string),
             dmi: value.dmi(),

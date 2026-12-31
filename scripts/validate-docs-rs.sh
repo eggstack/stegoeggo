@@ -1,17 +1,5 @@
 #!/usr/bin/env bash
-# validate-docs-rs.sh — Docs.rs-equivalent rustdoc validation
-#
-# Reproduces docs.rs build conditions:
-# nightly toolchain, DOCS_RS=1, cfg(docsrs), all features.
-#
-# Run when changing cfg(docsrs), documentation attributes, docs.rs metadata,
-# feature-gated public API docs, or package inclusion.
-#
-# Prerequisites: nightly Rust toolchain
-#
-# Exit codes:
-#   0 — all checks passed
-#   1 — check failed
+# Docs.rs-equivalent rustdoc validation (nightly, DOCS_RS=1, cfg(docsrs), all features).
 
 set -euo pipefail
 

@@ -1,13 +1,7 @@
-//! Node.js frontend for the canonical `stegoeggo` byte API.
+//! Node.js binding for the canonical `stegoeggo` byte API.
 //!
-//! This crate is a leaf napi-rs v3 binding. It owns no protection logic: every
-//! public operation delegates to `ProtectionRequest` + `process_request_bytes*`
-//! or to `verify_image_bytes_report`. Deprecated `ProtectionLevel`,
-//! `ProtectionContext`, and `EvidenceProfile` adapters are deliberately not
-//! projected.
-//!
-//! The binding is built with `panic = "unwind"` so a malformed-input or
-//! untrusted-input failure can never abort the host Node process.
+//! Leaf napi-rs crate with no protection logic; builds with `panic = "unwind"`
+//! so binding failures cannot abort the host process.
 
 #![deny(missing_docs)]
 
@@ -49,11 +43,7 @@ pub fn stegoeggo_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-/// Detects the encoded image format from its magic bytes.
-///
-/// This is a bounded header inspection, not a decode, so it stays synchronous
-/// on the JavaScript event-loop thread. Returns the canonical lowercase
-/// extension (`"png"`, `"jpg"`, `"webp"`) or `null` when unrecognized.
+/// Detects the format from a bounded header read and returns its lowercase extension, or `null`.
 #[napi(ts_return_type = "string | null")]
 pub fn detect_format(data: &[u8]) -> Option<String> {
     RustFormat::from_magic_bytes(data).map(|format| format.extension().to_string())

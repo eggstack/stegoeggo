@@ -3,15 +3,10 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-/// Upper bound on key material accepted from stdin or a key file.
-///
-/// A MAC key is a short hex token, so this is far above any legitimate value
-/// while keeping an external read from growing the heap without limit. Oversized
-/// input is rejected rather than truncated, because a truncated read would decode
-/// into a *different* key instead of failing.
+// Reject oversized key input rather than truncating into a different key.
 const MAX_KEY_INPUT_BYTES: u64 = 4096;
 
-fn read_key_text(reader: impl Read, source: &str) -> Result<String, Box<dyn std::error::Error>> {
+fn read_key_bytes(reader: impl Read, source: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut buf = Vec::new();
     reader
         .take(MAX_KEY_INPUT_BYTES + 1)
@@ -22,7 +17,19 @@ fn read_key_text(reader: impl Read, source: &str) -> Result<String, Box<dyn std:
             "Key from {source} exceeds the {MAX_KEY_INPUT_BYTES}-byte limit"
         )));
     }
+    Ok(buf)
+}
+
+fn read_key_text(reader: impl Read, source: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let buf = read_key_bytes(reader, source)?;
     String::from_utf8(buf).map_err(|_| config_err(format!("Key from {source} is not valid UTF-8")))
+}
+
+pub(crate) fn read_key_file(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let source = format!("file '{}'", path.display());
+    let file = fs::File::open(path)
+        .map_err(|e| config_err(format!("Failed to read key from {source}: {e}")))?;
+    read_key_bytes(file, &source)
 }
 
 pub(crate) fn resolve_key_input(
@@ -102,6 +109,19 @@ mod tests {
         assert_eq!(
             resolve_key_input(&key_arg, "").unwrap(),
             Some(vec![0xab, 0xcd, 0xef])
+        );
+    }
+
+    #[test]
+    fn key_file_reads_are_bounded() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("huge.key");
+        fs::write(&path, "ab".repeat(MAX_KEY_INPUT_BYTES as usize)).unwrap();
+
+        let error = read_key_file(&path).unwrap_err();
+        assert!(
+            error.to_string().contains("exceeds the 4096-byte limit"),
+            "{error}"
         );
     }
 }

@@ -73,6 +73,10 @@ def glibc_ceiling(path):
     return max((int(major), int(minor)) for major, minor in versions)
 
 
+def glibc_floor_exceeded(ceiling):
+    return ceiling is not None and ceiling > (2, 17)
+
+
 def main():
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} PATH", file=sys.stderr)
@@ -99,7 +103,7 @@ def main():
         return fail("candidate --help exited nonzero")
 
     ceiling = glibc_ceiling(candidate)
-    if ceiling is not None and ceiling > (2, 17):
+    if glibc_floor_exceeded(ceiling):
         return fail(f"GLIBC ceiling exceeded: GLIBC_{ceiling[0]}.{ceiling[1]} > GLIBC_2.17")
 
     tmpdir = tempfile.mkdtemp(prefix="stegoeggo-release-smoke-")

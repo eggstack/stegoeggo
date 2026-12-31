@@ -1,5 +1,3 @@
-//! Application-level carrier selection and embedding dispatch.
-
 use super::*;
 
 impl SteganographyProtector {
@@ -26,14 +24,6 @@ impl SteganographyProtector {
         }
     }
 
-    /// Application seed-only fallback for unsupported JPEG structures.
-    ///
-    /// Stores the seed hint when the tables hold it. When even the hint
-    /// does not fit (short or missing quantization tables), degrades
-    /// truthfully to an unmodified passthrough: the outcome still reports
-    /// `UnsupportedProgressive` (no DCT payload) with the existing
-    /// `ProgressiveJpegFallback` warning, and the pipeline continues with
-    /// metadata injection. Other errors (malformed input) still fail.
     fn progressive_fallback(
         jpeg_bytes: &[u8],
         seed: u64,
@@ -49,14 +39,6 @@ impl SteganographyProtector {
         }
     }
 
-    /// Application best-effort DCT embedding.
-    ///
-    /// StegoEggo application policy, owned by this layer: uses the generic
-    /// best-effort carrier (`carrier_jpeg::embed`, which may lower redundancy
-    /// and degrade to a seed hint) and maps unsupported structures to the
-    /// explicit seed-only fallback above. A short quantization table now
-    /// propagates as an error instead of an unrecoverable partial hint.
-    /// Callers needing exact redundancy must use `carrier_jpeg::embed_strict`.
     fn embed_dct_payload(
         jpeg_bytes: &[u8],
         payload: &[u8],
@@ -136,14 +118,6 @@ impl SteganographyProtector {
         Ok(summary)
     }
 
-    /// Apply DCT-based steganography to JPEG bytes.
-    ///
-    /// For baseline JPEGs, performs full F5 embedding in DCT coefficients and stores
-    /// the seed in quantization tables. For progressive JPEGs (which cannot be decoded
-    /// to DCT coefficients), falls back to seed-in-quantization-tables only.
-    ///
-    /// This is the JPEG fast path — it avoids pixel decode/encode cycles and preserves
-    /// quality. Used internally by the pipeline for JPEG-in/JPEG-out flows.
     pub(crate) fn apply_dct_stego_bytes(
         &self,
         jpeg_bytes: &[u8],
@@ -167,13 +141,6 @@ impl SteganographyProtector {
         Self::embed_dct_payload(jpeg_bytes, &payload, ctx.seed(), ctx.effective_redundancy())
     }
 
-    /// Embed only the seed in JPEG quantization tables (no DCT coefficient modification).
-    /// Used for Light level JPEG protection — the seed is recoverable when the
-    /// quantization tables themselves are preserved.
-    ///
-    /// Unlike the best-effort progressive fallback, a short table fails here:
-    /// the seed hint is Light's only channel, so an unstoreable hint must not
-    /// silently become no protection.
     pub(crate) fn apply_qtable_seed_bytes(&self, jpeg_bytes: &[u8], seed: u64) -> Result<Vec<u8>> {
         if !jpeg_bytes.starts_with(&[0xFF, 0xD8]) {
             return Err(Error::Steganography("Not a valid JPEG".to_string()));
@@ -182,14 +149,6 @@ impl SteganographyProtector {
         carrier_jpeg::embed_seed_hint(jpeg_bytes, seed).map_err(Into::into)
     }
 
-    /// Embed the full payload per tile using F5-style DCT coefficient
-    /// manipulation for crop resistance.
-    ///
-    /// Each `tile_size × tile_size` pixel region (mapped to DCT blocks)
-    /// embeds the full payload using a tile-specific seed. Redundancy is
-    /// fixed at 1 because the tile grid itself is the redundancy.
-    ///
-    /// Returns the re-encoded JPEG bytes, or an error if embedding fails.
     pub(crate) fn apply_dct_stego_bytes_tiled(
         &self,
         jpeg_bytes: &[u8],
@@ -215,14 +174,6 @@ impl SteganographyProtector {
         plan.effective_redundancy()
     }
 
-    /// Legacy capacity estimate for tEXt capacity checks.
-    ///
-    /// Computes `payload_bits * STEGO_SPREAD_FACTOR` without accounting for
-    /// future V3 `key_id` / TLV extension bytes. Safe today because the V3
-    /// writer never emits them (`assert!(emission.extensions.is_empty())`
-    /// in `marker.rs:95`), but will under-count if extensions are ever
-    /// emitted. When extension support lands, derive `payload_bits` from the
-    /// actual emitted payload size instead of the fixed CRC/HMAC constants.
     #[allow(dead_code)]
     pub(crate) fn lsb_pixels_needed_from_plan(
         plan: &crate::types::ResolvedProtectionPlan,
@@ -288,18 +239,7 @@ impl SteganographyProtector {
         Ok((DynamicImage::ImageRgba8(rgba), Some(summary)))
     }
 
-    /// Embed payload using the corrected V2 carrier scheme.
-    ///
-    /// The V2 scheme operates over `width * height * 3` RGB carrier slots.
-    /// Each payload bit is spread across `STEGO_SPREAD_FACTOR * redundancy`
-    /// slots selected by the byte-frozen V2 cycle-walking mapping. Full-domain
-    /// injectivity is verified by carrier tests for the documented small and
-    /// medium domains; outside those domains distinct slots are an operational
-    /// assumption, not a proven invariant:
-    /// - Exact capacity model: `required = payload_bits * STEGO_SPREAD_FACTOR * redundancy`
-    /// - No slot collisions observed within one embedding in tested domains
-    /// - V2 mapping is byte-stable for compatibility and is not claimed to be
-    ///   a proven bijection over the full domain
+    // V2 mapping is byte-stable for compatibility; full-domain injectivity is assumed, not proven.
     #[allow(dead_code)]
     pub(crate) fn embed_lsb_v2(
         &self,
@@ -351,20 +291,7 @@ impl SteganographyProtector {
         Self::embed_seed_lsb_fallback(img, seed);
     }
 
-    /// Embed the full payload once per tile for crop resistance.
-    ///
-    /// Each `tile_size × tile_size` pixel region embeds the full payload using
-    /// a tile-specific seed (see [`tile_seed`]). Redundancy is fixed at 1
-    /// because the tile *grid* itself is the redundancy — multiple tiles
-    /// already cover the same payload.
-    ///
-    /// Tiles do not overlap; right/bottom edge tiles may be partial and the
-    /// embed is silently skipped for those. At least one full interior tile
-    /// will survive any reasonable crop.
-    ///
-    /// When `tile_size == 0` the image is left unchanged — this is the
-    /// "tiling disabled" sentinel, and the caller is expected to route
-    /// through the non-tiled path instead.
+    // tile_size == 0 leaves the image unchanged; callers route to the non-tiled path.
     pub(crate) fn embed_lsb_tiled_in_place(
         &self,
         img: &mut RgbaImage,

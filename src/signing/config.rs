@@ -11,17 +11,7 @@ pub enum SignaturePlacement {
     PreferredEmbedded,
 }
 
-/// Configuration for Ed25519 signing operations.
-///
-/// Bundles the signing key, key identifier, and placement preference
-/// into a single configuration type. This avoids scattering key
-/// material across multiple API parameters.
-///
-/// # Security
-///
-/// `SigningConfig` contains secret key material and intentionally
-/// does not implement `Serialize`. Use `to_bytes()` / `from_bytes()`
-/// for explicit key serialization when needed.
+/// Ed25519 signing key, key ID, and placement preference; contains secret key material and is not serializable.
 pub struct SigningConfig {
     signing_key: SigningKey,
     placement: SignaturePlacement,
@@ -86,10 +76,7 @@ impl SigningConfig {
         self
     }
 
-    /// Check whether the signature fits within the available payload capacity.
-    ///
-    /// Delegates to [`check_signature_capacity`](super::check_signature_capacity)
-    /// using this config's key ID length and placement preference.
+    /// Check whether the signature fits the payload capacity using this config's key ID and placement.
     #[must_use]
     pub fn check_capacity(&self, available_bytes: usize) -> super::SignatureCapacity {
         super::check_signature_capacity(available_bytes, self.key_id().len(), self.placement)

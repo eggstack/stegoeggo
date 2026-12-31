@@ -26,8 +26,6 @@ fn process_and_verify(
     stegoeggo::verify_legal_notice(&output, b"")
 }
 
-// ── Workstream C: Canonical PLUS URI handling ───────────────────────────────
-
 #[test]
 fn dmi_value_canonical_uris() {
     assert_eq!(DmiValue::Unspecified.plus_vocab_key(), "DMI-UNSPECIFIED");
@@ -127,8 +125,6 @@ fn plus_vocab_key_is_case_sensitive() {
         "mixed case should not parse"
     );
 }
-
-// ── Workstream C2: Namespace-aware extraction ───────────────────────────────
 
 fn png_with_itxtraw(raw_data: &[u8]) -> Vec<u8> {
     let base = make_test_image_png(64, 64);
@@ -231,8 +227,6 @@ fn attribute_and_element_form_parse() {
     assert_eq!(report_elem.canonical_dmi(), None);
     assert_eq!(report_elem.dmi(), Some(DmiValue::Allowed));
 }
-
-// ── Workstream C3: Legal-field semantics ────────────────────────────────────
 
 #[test]
 fn contact_never_maps_to_credit() {
@@ -374,8 +368,6 @@ fn invalid_urls_rejected() {
     );
 }
 
-// ── Workstream C5: Date semantics ───────────────────────────────────────────
-
 #[test]
 fn creation_date_only_when_supplied() {
     let png_bytes = make_test_image_png(64, 64);
@@ -469,8 +461,6 @@ fn creation_date_iso8601_variants() {
     assert!(empty.validate().is_err(), "Empty date should fail");
 }
 
-// ── Builder pattern / NoticeVerification ─────────────────────────────────────
-
 #[test]
 fn notice_verification_builder_defaults() {
     let nv = NoticeVerification::builder().build();
@@ -530,8 +520,6 @@ fn notice_verification_builder_sets_all_fields() {
     assert_eq!(nv.notice_applied_at(), Some("2025-06-15T12:00:00Z"));
     assert!(nv.has_notice());
 }
-
-// ── Plan 039: Canonical URI handling ────────────────────────────────────────
 
 #[test]
 fn plus_vocab_uri_returns_full_canonical_uri() {

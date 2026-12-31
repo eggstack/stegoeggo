@@ -437,8 +437,7 @@ src/
 │   ├── ecc.rs                 3× repetition ECC with majority voting
 │   ├── notice_verification.rs Legal notice extraction, evidence strength rating
 │   ├── resolve.rs             ProtectionRequest → ResolvedProtectionPlan
-│   ├── constants.rs           Tuning constants (STEGO_*, XORSHIFT_*, SPLITMIX64_*)
-│   └── stego_cost.rs          Pixel embedding cost (feature: fuzz)
+│   └── constants.rs           Tuning constants (STEGO_*, XORSHIFT_*, SPLITMIX64_*)
 │
 ├── payload_v3/                Payload v3 wire format
 │   ├── header.rs              PayloadV3Header parsing/serialization

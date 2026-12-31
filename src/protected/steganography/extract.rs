@@ -1,5 +1,3 @@
-//! Seed discovery, bounded carrier search, and extraction orchestration.
-
 use super::*;
 
 #[cfg(test)]
@@ -224,11 +222,6 @@ impl SteganographyProtector {
         None
     }
 
-    /// Verification-path variant of `extract_with_redundancy` that returns a
-    /// tri-state. Used by [`Self::verify_payload_from_bytes_with_key`] so that
-    /// a structurally plausible payload whose integrity check fails (e.g.
-    /// wrong MAC key, bit corruption) can be reported as
-    /// [`VerificationStatus::Invalid`] instead of falling through to `NotFound`.
     pub(crate) fn verify_extract_with_redundancy(
         &self,
         img: &RgbaImage,
@@ -451,9 +444,6 @@ impl SteganographyProtector {
         }
     }
 
-    /// Try tiled extraction and verify the embedded seed matches the caller's
-    /// expected seed. Returns `true` on success. Used by the crop-resistant
-    /// fallback in the verification chain.
     pub(crate) fn try_tiled_extraction_verify(
         &self,
         rgba: &RgbaImage,
@@ -470,7 +460,6 @@ impl SteganographyProtector {
         Self::verify_embedded_seed_matches(&payload, seed)
     }
 
-    /// Tri-state variant of the non-tiled LSB extraction used by verification.
     pub(crate) fn verify_payload_with_seed_outcome(
         &self,
         img: &DynamicImage,
@@ -516,7 +505,6 @@ impl SteganographyProtector {
         )
     }
 
-    /// Tri-state variant of `try_tiled_extraction_verify`.
     pub(crate) fn verify_tiled_extraction_outcome(
         &self,
         rgba: &RgbaImage,
@@ -785,14 +773,12 @@ impl SteganographyProtector {
         if header.len() < 10 {
             return None;
         }
-        // V3: check magic bytes and read seed from v3 offset
         if header.len() >= 19 && header[0] == V3_MAGIC[0] && header[1] == V3_MAGIC[1] {
             return Some(u64::from_le_bytes([
                 header[11], header[12], header[13], header[14], header[15], header[16], header[17],
                 header[18],
             ]));
         }
-        // V1/V2: seed at bytes 2-9
         Some(u64::from_le_bytes([
             header[2], header[3], header[4], header[5], header[6], header[7], header[8], header[9],
         ]))
@@ -807,12 +793,6 @@ impl SteganographyProtector {
         carrier_support::legacy_lsb_extract(img, expected_bits, seed)
     }
 
-    /// Extract LSBs from a specific bit range `[offset, offset + count)`.
-    ///
-    /// Uses the same permutation as [`extract_lsb`] (same seed, same
-    /// `expected_bits`), but only decodes bits in the requested range. The
-    /// caller must ensure `offset + count <= expected_bits` and that the
-    /// image has sufficient pixels for the full `expected_bits` spread.
     #[allow(dead_code)]
     pub(crate) fn extract_lsb_range(
         &self,
@@ -825,11 +805,6 @@ impl SteganographyProtector {
         carrier_support::legacy_lsb_extract_range(img, expected_bits, offset, count, seed)
     }
 
-    /// Extract payload using the corrected V2 carrier scheme.
-    ///
-    /// Mirrors [`embed_lsb_v2`] — uses the same permutation, slot mapping,
-    /// and majority-vote logic over `width * height * 3` RGB carrier slots.
-    /// Each bit reads `STEGO_SPREAD_FACTOR * redundancy` slots via majority vote.
     pub(crate) fn extract_lsb_v2(
         &self,
         img: &RgbaImage,
@@ -850,10 +825,6 @@ impl SteganographyProtector {
         carrier_support::seed_fallback_extract(img)
     }
 
-    /// Extract payload from a sub-image trying V2 then legacy scheme.
-    ///
-    /// Used by tiled extraction where each tile is an independent sub-image.
-    /// Tries V2 (corrected carrier) first, then falls back to legacy.
     pub(crate) fn extract_from_sub_image(
         &self,
         sub: &RgbaImage,
@@ -990,7 +961,6 @@ impl SteganographyProtector {
         None
     }
 
-    /// Verification-path variant of probe_payload_from_prefix that returns a tri-state.
     pub(crate) fn verify_probe_payload_from_prefix(
         &self,
         img: &RgbaImage,
@@ -1053,7 +1023,6 @@ impl SteganographyProtector {
         }
     }
 
-    /// Extract payload from tiled candidates, trying V2 then legacy per tile.
     pub(crate) fn extract_lsb_tiled_candidates(
         &self,
         img: &RgbaImage,
@@ -1123,8 +1092,6 @@ impl SteganographyProtector {
         None
     }
 
-    /// Verification-path variant of `extract_lsb_tiled_candidates` that
-    /// returns a tri-state. See [`Self::verify_extract_with_redundancy`].
     pub(crate) fn verify_extract_lsb_tiled(
         &self,
         img: &RgbaImage,
@@ -1327,7 +1294,6 @@ impl SteganographyProtector {
             Some(&self.limits),
         );
 
-        // JPEG: try DCT extraction first (avoids pixel decode)
         if img_bytes.starts_with(&[0xFF, 0xD8]) {
             if let Ok(context) = Self::new_jpeg_search_context(img_bytes) {
                 let hint_payload = carrier_jpeg::extract_seed_hint(img_bytes)
@@ -1359,7 +1325,6 @@ impl SteganographyProtector {
                     }
                 }
 
-                // Tiled F5 fallback for JPEG
                 if let Some(metadata_seed) = metadata_seed {
                     if let Some(payload_bytes) = self.extract_f5_tiled_candidates_with_context(
                         &context,
@@ -1383,9 +1348,6 @@ impl SteganographyProtector {
                 }
             }
 
-            // JPEG stego is coefficient-based in this crate. If DCT extraction
-            // failed, decoding to pixels and trying LSB extraction is wasted
-            // work for production byte-level verification.
             return None;
         }
 
@@ -1400,7 +1362,6 @@ impl SteganographyProtector {
             }
         }
 
-        // LSB fallback seed
         if let Some(img) = decoded.as_ref() {
             let rgba = img.to_rgba8();
             if let Some(fallback_seed) = Self::extract_seed_lsb_fallback(&rgba) {
@@ -1412,7 +1373,6 @@ impl SteganographyProtector {
             }
         }
 
-        // Tiled LSB fallback
         #[cfg(feature = "test-seeds")]
         if let Some(img) = decoded.as_ref() {
             let rgba = img.to_rgba8();
@@ -1466,10 +1426,7 @@ impl SteganographyProtector {
             }
         }
 
-        // Crop-resistant fallback: try tiled extraction. This recovers the
-        // payload from any crop that contains at least one intact tile, even
-        // when the non-tiled path's pixel positions are completely scrambled
-        // by the crop offset.
+        // Crop-resistant fallback: tiled extraction recovers any crop with one intact tile.
         if let Some(payload) = self.extract_lsb_tiled_candidates(
             &rgba,
             seed,
@@ -1506,7 +1463,6 @@ impl SteganographyProtector {
             return Some(sp);
         }
 
-        // Crop-resistant fallback: tiled extraction.
         if let Some(payload) = self.extract_lsb_tiled_candidates(
             &rgba,
             seed,
@@ -1538,7 +1494,6 @@ impl SteganographyProtector {
         img: &DynamicImage,
         mac_key: &[u8],
     ) -> Option<StegoPayload> {
-        // Try LSB fallback seed (fixed-position LSB pattern)
         let rgba = img.to_rgba8();
         if let Some(fallback_seed) = Self::extract_seed_lsb_fallback(&rgba) {
             if let Some(payload) =
@@ -1548,7 +1503,6 @@ impl SteganographyProtector {
             }
         }
 
-        // Fallback: try common seeds when metadata is unavailable.
         #[cfg(feature = "test-seeds")]
         for &seed in FALLBACK_SEEDS
             .iter()

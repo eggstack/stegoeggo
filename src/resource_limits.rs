@@ -1,27 +1,6 @@
 use std::fmt;
 
 /// Limits applied to externally reachable parsers to prevent resource exhaustion.
-///
-/// Defaults are chosen to be safe for web-facing services while allowing
-/// normal photographs. Higher limits can be set explicitly via the builder.
-///
-/// # Denial-of-service implications
-///
-/// Parsers validate declared lengths and counts before allocating. Exceeding
-/// defaults returns structured errors (`Error::InputTooLarge`,
-/// `Error::ContainerLimitExceeded`, etc.) rather than panicking or allocating
-/// unbounded memory.
-///
-/// # Examples
-///
-/// ```rust
-/// use stegoeggo::ResourceLimits;
-///
-/// let limits = ResourceLimits::builder()
-///     .max_input_bytes(50 * 1024 * 1024)
-///     .max_png_chunks(1000)
-///     .build();
-/// ```
 #[derive(Debug, Clone)]
 pub struct ResourceLimits {
     max_input_bytes: usize,
@@ -351,8 +330,6 @@ impl ResourceLimitsBuilder {
 }
 
 /// Budget accounting for a single processing operation.
-///
-/// Tracks observed counts and bytes so operators can tune limits.
 #[derive(Debug, Clone, Default)]
 pub struct ResourceUsage {
     /// Total input bytes processed.
@@ -430,11 +407,7 @@ impl ResourceUsage {
         self.verification_seeds_tried = count;
     }
 
-    /// Returns the largest single buffer size observed during this operation.
-    ///
-    /// This measures the largest individual allocation or capacity reservation,
-    /// not total process memory. It is a truthful observation of actual buffer
-    /// sizes, not an allocator-backed peak-memory measurement.
+    /// Returns the largest single buffer size observed, not total process memory.
     #[must_use]
     pub fn largest_buffer_bytes(&self) -> usize {
         self.peak_allocations_bytes
@@ -461,12 +434,6 @@ impl fmt::Display for ResourceUsage {
     }
 }
 
-/// Operation-local observer for resource usage.
-///
-/// Created at the start of a processing operation and consumed at the end.
-/// Enforcement checks (`check_*`) and observation calls (`observe_*`) happen
-/// together where work occurs, ensuring reports contain observed work rather
-/// than post-hoc estimates.
 pub(crate) struct OperationObserver {
     usage: ResourceUsage,
     peak_alloc: usize,

@@ -1,47 +1,26 @@
 use super::*;
 
 /// Detailed result of image protection verification.
-///
-/// Returned by [`verify_image_bytes_detailed`](crate::verify_image_bytes_detailed).
-/// Provides richer information than the `Option<bool>` return of
-/// [`verify_image_bytes`](crate::verify_image_bytes).
 #[derive(Debug, Clone)]
 pub enum VerificationResult {
     /// Protection data found and integrity check passed.
-    ///
-    /// Contains the extracted [`StegoPayload`](crate::StegoPayload) with
-    /// protection metadata (seed, intensity, version, content hash, DMI value).
     Verified {
         /// The extracted payload from the protected image.
         payload: crate::StegoPayload,
     },
     /// Protection data found but integrity check failed.
-    ///
-    /// The payload was extracted but either the CRC32 checksum is invalid
-    /// (non-MAC mode) or the HMAC-SHA256 verification failed (MAC mode).
-    /// This may indicate corruption, wrong MAC key, or tampering.
     Corrupted {
         /// The partially extracted payload (may contain valid metadata).
         payload: crate::StegoPayload,
     },
-    /// An invalid steganographic payload was detected, but it could not be
-    /// decoded into a complete payload value.
+    /// An invalid steganographic payload was detected but not decoded.
     Invalid,
-    /// Metadata markers were found, but no steganographic payload could be
-    /// integrity-verified.
-    ///
-    /// This is useful evidence that the image passed through the protection
-    /// pipeline, but it is weaker than [`Verified`](Self::Verified). Metadata
-    /// can be stripped, copied, or forged more easily than a MAC-verified
-    /// steganographic payload.
+    /// Metadata markers were found, but no steganographic payload verified.
     MetadataOnly {
         /// Protection seed recovered from metadata.
         seed: u64,
     },
     /// No protection data found in the image.
-    ///
-    /// The extraction chain exhausted all seed sources (metadata, LSB fallback,
-    /// tiled extraction) without finding a valid payload.
     NotFound,
 }
 
@@ -78,33 +57,11 @@ impl VerificationResult {
 }
 
 /// Simple verification status for quick checks.
-///
-/// Returned by [`verify_image_bytes`](crate::verify_image_bytes) and
-/// [`SteganographyProtector::verify_payload_with_key`](crate::SteganographyProtector::verify_payload_with_key).
-/// For richer information, use [`VerificationResult`] via
-/// [`verify_image_bytes_detailed`](crate::verify_image_bytes_detailed).
-///
-/// # Examples
-///
-/// ```no_run
-/// use stegoeggo::VerificationStatus;
-///
-/// let img_bytes: Vec<u8> = std::fs::read("protected.png").unwrap();
-/// match stegoeggo::verify_image_bytes(&img_bytes, b"key") {
-///     VerificationStatus::Verified => println!("Protected and verified"),
-///     VerificationStatus::Invalid => println!("Protected but verification failed"),
-///     VerificationStatus::NotFound => println!("No protection found"),
-/// }
-/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum VerificationStatus {
     /// Protection data found and integrity check passed.
     Verified,
     /// Protection data found but integrity check failed.
-    ///
-    /// The payload was extracted but either the CRC32 checksum is invalid
-    /// (non-MAC mode) or the HMAC-SHA256 verification failed (MAC mode).
-    /// This may indicate corruption, wrong MAC key, or tampering.
     Invalid,
     /// No protection data found in the image.
     NotFound,
@@ -141,21 +98,6 @@ impl From<VerificationStatus> for Option<bool> {
 }
 
 /// Strength of legal-notice evidence found in an image.
-///
-/// Evidence strength increases as more independent verification channels agree.
-/// This enum is oriented toward legal deterrence, not cryptographic security.
-///
-/// # Interpretation
-///
-/// - [`NoNoticeFound`](Self::NoNoticeFound): No rights-reservation metadata detected.
-/// - [`MetadataNoticeOnly`](Self::MetadataNoticeOnly): Legal-notice fields found in
-///   metadata but no verified steganographic payload.
-/// - [`MetadataNoticeAndBestEffortStego`](Self::MetadataNoticeAndBestEffortStego):
-///   Legal-notice metadata plus a steganographic payload verified without
-///   cryptographic authentication (CRC32 or unmatched MAC).
-/// - [`MetadataNoticeAndAuthenticatedProvenance`](Self::MetadataNoticeAndAuthenticatedProvenance):
-///   Legal-notice metadata plus a steganographic payload verified with
-///   HMAC-SHA256 using the caller's MAC key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum EvidenceStrength {
@@ -185,9 +127,6 @@ impl std::fmt::Display for EvidenceStrength {
 }
 
 /// A channel through which legal-notice or steganographic evidence was detected.
-///
-/// Each variant corresponds to a specific metadata location or steganographic
-/// technique used by the protection pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum EvidenceChannel {
@@ -210,7 +149,6 @@ pub enum EvidenceChannel {
     /// F5-style DCT steganographic payload embedded in JPEG coefficients.
     DctPayload,
     /// Seed stored in JPEG quantization table LSBs.
-    /// Emitted when a JPEG quantization-table seed marker is found.
     QTableSeed,
 }
 
@@ -261,21 +199,13 @@ impl std::fmt::Display for RightsSignalKind {
     }
 }
 
-/// Classification of a parsed `plus:DataMining` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParsedDmiRepresentation {
-    /// Full canonical PLUS vocabulary URI.
     CanonicalUri(DmiValue),
-    /// Legacy bare PLUS vocabulary key (backward-compatible).
     LegacyBareKey(DmiValue),
-    /// Unknown or unrecognized value.
     Unknown,
 }
 
-/// Classify a `plus:DataMining` value into its representation form.
-///
-/// Canonical URIs must begin with [`PLUS_VOCAB_PREFIX`]. Bare keys are
-/// recognized for backward compatibility but classified as legacy.
 pub(crate) fn classify_plus_data_mining_value(value: &str) -> ParsedDmiRepresentation {
     if let Some(v) = DmiValue::from_plus_vocab_uri(value) {
         return ParsedDmiRepresentation::CanonicalUri(v);
@@ -287,76 +217,33 @@ pub(crate) fn classify_plus_data_mining_value(value: &str) -> ParsedDmiRepresent
 }
 
 /// Legal-notice verification report for a protected image.
-///
-/// This struct reports the legal-notice metadata and steganographic status
-/// of an image, enabling callers to present a structured evidence report
-/// without interpreting legal conclusions.
-///
-/// # Fields
-///
-/// All metadata fields are `Option<String>`: `None` means the field was not
-/// found in the image. An empty string means the field was found but empty.
-///
-/// # Examples
-///
-/// ```no_run
-/// let img_bytes = std::fs::read("protected.png").unwrap();
-/// let report = stegoeggo::verify_legal_notice(&img_bytes, b"my-mac-key");
-/// println!("Evidence strength: {}", report.evidence_strength());
-/// ```
 #[derive(Debug, Clone)]
 pub struct NoticeVerification {
-    /// Copyright holder extracted from the image metadata.
     copyright_holder: Option<String>,
-    /// Creator name extracted from the image metadata.
     creator: Option<String>,
-    /// Contact email extracted from the image metadata.
     contact: Option<String>,
-    /// Rights URL or web statement of rights extracted from the image metadata.
     rights_url: Option<String>,
-    /// Usage terms extracted from the image metadata.
     usage_terms: Option<String>,
-    /// AI training constraints extracted from the image metadata.
     ai_constraints: Option<String>,
-    /// DMI (Data Mining) restriction value extracted from the image metadata.
     dmi: Option<DmiValue>,
-    /// Whether TDM reservation was found in XMP metadata.
     tdm_reserved: Option<bool>,
-    /// Classification of the rights signal source.
     rights_signal_kind: RightsSignalKind,
-    /// DMI value from canonical `plus:DataMining` property.
     canonical_dmi: Option<DmiValue>,
-    /// DMI value from legacy `Iptc4xmpExt:DMI-*` property.
     legacy_dmi: Option<DmiValue>,
-    /// Protection seed extracted from metadata or steganographic payload.
     protection_seed: Option<u64>,
-    /// Steganographic payload verification status.
     stego_status: VerificationStatus,
-    /// The extracted steganographic payload, if verified.
     stego_payload: Option<crate::StegoPayload>,
-    /// Whether the steganographic payload was authenticated via HMAC.
     authenticated: bool,
-    /// Overall evidence strength combining metadata and stego channels.
     evidence_strength: EvidenceStrength,
-    /// Evidence channels through which data was detected.
     channels: Vec<EvidenceChannel>,
-    /// License URL extracted from the image metadata.
     license_url: Option<String>,
-    /// Web statement of rights URL extracted from the image metadata.
     web_statement_of_rights: Option<String>,
-    /// Credit line extracted from the image metadata.
     credit_line: Option<String>,
-    /// Copyright owner extracted from the image metadata.
     copyright_owner: Option<String>,
-    /// Licensor name extracted from the image metadata.
     licensor_name: Option<String>,
-    /// Licensor email extracted from the image metadata.
     licensor_email: Option<String>,
-    /// Licensor URL extracted from the image metadata.
     licensor_url: Option<String>,
-    /// Metadata date extracted from the image metadata.
     metadata_date: Option<String>,
-    /// Notice-applied-at timestamp extracted from the image metadata.
     notice_applied_at: Option<String>,
 }
 
@@ -619,9 +506,6 @@ impl NoticeVerification {
 }
 
 /// Builder for [`NoticeVerification`].
-///
-/// Construct via [`NoticeVerification::builder()`], chain setter methods, then
-/// call [`build()`](NoticeVerificationBuilder::build).
 #[derive(Debug, Clone)]
 pub struct NoticeVerificationBuilder {
     copyright_holder: Option<String>,
@@ -902,48 +786,16 @@ impl NoticeVerificationBuilder {
     }
 }
 
-/// Resolved context for steganographic payload generation.
-///
-/// Created after output format and embed path selection to carry the actual
-/// resolved flags that go into the v3 payload header. This avoids deriving
-/// payload fields from the generic mutable [`ProtectionContext`] and makes
-/// the relationship between resolved plan and emitted payload explicit and
-/// testable.
-///
-/// All fields reflect the actual embed attempt — not hypothetical or
-/// hard-coded generic state.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub(crate) struct PayloadEmissionContext {
-    /// Whether rights metadata was planned for this operation.
     pub rights_metadata_planned: bool,
-    /// The embedding path that will be used.
-    pub embed_path: crate::stego::EmbedPath,
-    /// Whether tiled embedding is selected.
     pub tiled: bool,
-    /// Whether the actual output mode is progressive JPEG.
-    ///
-    /// Must be `false` when the embed path fell back to Q-table seed only
-    /// (e.g. progressive JPEG fallback), so the payload does not falsely
-    /// claim DCT embedding.
     pub progressive_output: bool,
-    /// The authentication mode used.
     pub authentication: AuthenticationMode,
-    /// Key ID, if present in the payload.
-    pub key_id: Option<Vec<u8>>,
-    /// Additional TLV extensions to embed.
-    pub extensions: Vec<PayloadExtension>,
 }
 
 impl PayloadEmissionContext {
-    /// Build a [`PayloadEmissionContext`] from a resolved plan and the
-    /// determined embed path.
-    ///
-    /// `progressive_output` is set based on the plan's progressive JPEG
-    /// setting. The caller must override this to `false` if the actual
-    /// embed path fell back to Q-table seed only.
     #[must_use]
-    #[allow(dead_code)]
     pub(crate) fn from_plan(
         plan: &crate::types::ResolvedProtectionPlan,
         embed_path: crate::stego::EmbedPath,
@@ -959,27 +811,17 @@ impl PayloadEmissionContext {
         };
         Self {
             rights_metadata_planned: plan.channels().rights_metadata,
-            embed_path,
             tiled,
             progressive_output: plan.processing().progressive_jpeg,
             authentication,
-            key_id: None,
-            extensions: Vec::new(),
         }
     }
 
-    /// Whether the payload is authenticated with HMAC.
     #[must_use]
     pub(crate) fn has_mac(&self) -> bool {
         self.authentication == AuthenticationMode::Hmac
     }
 
-    /// Build a [`PayloadEmissionContext`] from a [`ProtectionContext`] for
-    /// backward-compatible callers.
-    ///
-    /// This derives the emission context from the context's fields rather
-    /// than from a resolved plan. Prefer [`from_plan`](Self::from_plan) in
-    /// new code.
     #[must_use]
     pub(crate) fn from_plan_for_context(
         ctx: &ProtectionContext,
@@ -996,24 +838,9 @@ impl PayloadEmissionContext {
         };
         Self {
             rights_metadata_planned: ctx.effective_metadata_injection(),
-            embed_path,
             tiled,
             progressive_output: ctx.progressive_jpeg(),
             authentication,
-            key_id: None,
-            extensions: Vec::new(),
         }
     }
-}
-
-/// An additional TLV extension embedded in the v3 payload.
-///
-/// Currently unused — reserved for future key-ID and extension support.
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub(crate) struct PayloadExtension {
-    /// Extension type identifier.
-    pub extension_type: u16,
-    /// Extension value bytes.
-    pub value: Vec<u8>,
 }

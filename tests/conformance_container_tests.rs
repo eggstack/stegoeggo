@@ -686,8 +686,6 @@ fn get_webp_xmp_raw(bytes: &[u8]) -> Vec<Vec<u8>> {
     xmps
 }
 
-// ── Phase 5: WebP XMP replacement and feature-flag consistency tests ─────
-
 #[test]
 fn webp_exif_chunk_preserved_and_flag_set() {
     let webp = make_webp_with_vp8x_and_exif();

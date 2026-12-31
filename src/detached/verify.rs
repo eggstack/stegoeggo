@@ -1,23 +1,17 @@
 use sha2::{Digest, Sha256};
 
-use crate::detached::manifest::DetachedManifest;
+use crate::detached::manifest::{DetachedManifest, SignatureRecord};
+use crate::payload_v3::{AuthAlgorithm, V3_CORE_SIZE, V3_MAGIC, V3_PAYLOAD_VERSION};
 use crate::resource_limits::ResourceLimits;
-use crate::verification::report::{FieldSource, SignatureVerification, VerificationReport};
+use crate::verification::report::{
+    BindingVerification, FieldSource, SignatureVerification, TrustEvaluation, VerificationReport,
+};
+use crate::verification::VerificationReportBuilder;
 
-/// Callback function type for trust evaluation.
-///
-/// Receives a key identifier and returns `true` if the key is trusted.
+/// Callback deciding whether a key identifier is trusted.
 pub type TrustCallbackFn = dyn Fn(&[u8]) -> bool + Send + Sync;
 
-/// A caller-owned trusted verifying key.
-///
-/// Unlike [`TrustPolicy::TrustKeys`], which trusts only a key identifier,
-/// this type binds trust to the exact 32-byte Ed25519 public key supplied
-/// by the caller. A manifest cannot substitute alternative key bytes under
-/// a trusted key ID when this policy is used.
-///
-/// `key_id` is used to match against signature records; `key` is the
-/// caller-owned public key used for cryptographic verification.
+/// Caller-owned verifying key that binds a key ID to exact Ed25519 public key bytes.
 #[cfg(feature = "signatures")]
 #[derive(Clone)]
 pub struct TrustedVerifyingKey {
@@ -36,38 +30,13 @@ impl std::fmt::Debug for TrustedVerifyingKey {
     }
 }
 
-/// Trust policy for evaluating detached manifest signatures.
-///
-/// Controls which public key identifiers are considered trusted
-/// during verification. The library ships no implicit trust store;
-/// trust is always caller-owned.
-///
-/// # Trust modes
-///
-/// - [`TrustPolicy::TrustNone`]: No key is trusted. Signature validity is
-///   reported but `trusted` is always `false`.
-/// - [`TrustPolicy::TrustKeys`]: Trusts key identifiers only. **Does not
-///   bind external key material** — a manifest can supply arbitrary public
-///   key bytes under a trusted key ID. Use only for legacy compatibility.
-/// - [`TrustPolicy::TrustCallback`]: Trusts keys for which the callback
-///   returns `true`.
-///
-/// For caller-owned public key verification (binding key ID to exact key
-/// bytes), use [`DetachedVerificationOptions`] with
-/// [`verify_detached_manifest_with_options`].
+/// Caller-owned trust policy for detached manifest signatures.
 pub enum TrustPolicy {
-    /// Never trust any key. Signature validity is reported but `trusted` is always false.
+    /// Never trust any key; signature validity is still reported.
     TrustNone,
-    /// Trust an exact set of key identifiers.
-    ///
-    /// **Does not bind external key material.** A manifest can supply
-    /// arbitrary public key bytes under a trusted key ID. Use only for
-    /// legacy compatibility.
+    /// Trust an exact set of key identifiers only; does not bind key material.
     TrustKeys(Vec<Vec<u8>>),
     /// Trust keys for which the callback returns `true`.
-    ///
-    /// The callback receives the key identifier from each signature record.
-    /// Returning `true` marks the key as trusted (combined with cryptographic validity).
     TrustCallback(Box<TrustCallbackFn>),
 }
 
@@ -81,18 +50,10 @@ impl std::fmt::Debug for TrustPolicy {
     }
 }
 
-/// Options for detached manifest verification with caller-owned key support.
-///
-/// This additive type allows the caller to supply verifying keys that bind
-/// a key ID to exact Ed25519 public key bytes. A manifest cannot substitute
-/// alternative key bytes under a trusted key ID when caller-owned keys are
-/// provided.
-///
-/// Use [`verify_detached_manifest_with_options`] to pass these options.
+/// Options for detached verification with caller-owned key support.
 #[derive(Debug, Default)]
 pub struct DetachedVerificationOptions<'a> {
-    /// Trust policy controlling which key identifiers are trusted.
-    /// When `None`, [`TrustPolicy::TrustNone`] is used.
+    /// Trust policy; `None` uses [`TrustPolicy::TrustNone`].
     pub trust_policy: Option<&'a TrustPolicy>,
     /// Caller-owned verifying keys that bind key IDs to exact public key bytes.
     #[cfg(feature = "signatures")]
@@ -103,27 +64,18 @@ pub struct DetachedVerificationOptions<'a> {
     pub limits: Option<&'a ResourceLimits>,
 }
 
-/// Status of the embedded payload reference in a detached manifest.
-///
-/// When a manifest declares an `embedded_reference`, this status indicates
-/// whether the referenced payload was found in the image. A `Stripped` status
-/// means only detached evidence remains — the embedded stego channel has been
-/// removed or was never present.
+/// Status of the embedded payload reference declared by a manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbeddedReferenceStatus {
     /// The manifest does not declare an embedded reference.
     NotProvided,
-    /// The manifest declares a reference but no stego payload was found in the image.
-    /// Only detached evidence remains.
+    /// No stego payload found; only detached evidence remains.
     Stripped,
-    /// The manifest declares a reference and a stego payload was found, but the
-    /// payload version does not match the declared version.
+    /// Found payload version differs from the declared version.
     VersionMismatch,
-    /// The manifest declares a reference and a stego payload was found, but the
-    /// payload digest does not match the declared digest.
+    /// Found payload digest differs from the declared digest.
     DigestMismatch,
-    /// The manifest declares a reference and a stego payload was found, but the
-    /// payload could not be parsed (malformed, corrupted, or authentication failed).
+    /// Found payload is malformed, corrupted, or failed authentication.
     Malformed,
     /// The manifest declares a reference and a valid stego payload was found in the image.
     #[deprecated(note = "use PresentValid")]
@@ -141,23 +93,19 @@ pub enum EmbeddedReferenceStatus {
 /// Overall status of detached manifest verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetachedOverallStatus {
-    /// Manifest is valid, binding matches, at least one signature is cryptographically valid,
-    /// and a caller-trusted key produced a valid signature.
+    /// Binding and a signature from a caller-trusted key are valid.
     VerifiedTrusted,
-    /// Manifest is valid, binding matches, at least one signature is cryptographically valid,
-    /// but no caller-trusted key produced a valid signature.
+    /// Binding and a signature are valid but no caller-trusted key matched.
     VerifiedUntrusted,
     /// Manifest failed to parse or resource limits were exceeded.
     InvalidConfiguration,
-    /// Image instance digest does not match the manifest claim.
+    /// Image instance digest does not match the claim.
     BindingFailure,
     /// No signature was cryptographically valid.
     SignatureFailure,
-    /// Embedded reference check failed (stripped, version mismatch, digest mismatch, etc.).
+    /// Embedded reference check failed.
     EmbeddedReferenceFailure,
-    /// A caller-supplied verifying key matched the key ID but the manifest
-    /// key bytes differ from the caller-owned key. This is an integrity/
-    /// configuration failure, not ordinary absence of trust.
+    /// Caller key ID matched but manifest key bytes differ from the caller key.
     KeyMaterialMismatch,
 }
 
@@ -191,9 +139,7 @@ pub struct ManifestVerification {
 }
 
 impl ManifestVerification {
-    /// Compute the overall verification status.
-    ///
-    /// Priority: InvalidConfiguration > BindingFailure > KeyMaterialMismatch > SignatureFailure > EmbeddedReferenceFailure > Verified.
+    /// Compute the overall status; priority is configuration, binding, key mismatch, signature, embedded reference, verified.
     #[must_use]
     pub fn overall_status(&self) -> DetachedOverallStatus {
         if !self.manifest_valid {
@@ -202,10 +148,7 @@ impl ManifestVerification {
         if !self.instance_digest_match {
             return DetachedOverallStatus::BindingFailure;
         }
-        // Key-material mismatch is checked before generic signature failure:
-        // a caller-supplied key matched the ID but manifest bytes differ.
-        // This contradiction must be reported regardless of whether any
-        // signature is cryptographically valid.
+        // Key-material mismatch outranks signature failure regardless of signature validity.
         let has_key_material_mismatch = self
             .report
             .signatures()
@@ -238,24 +181,7 @@ impl ManifestVerification {
     }
 }
 
-/// Verify a detached manifest against image bytes using a [`TrustPolicy`].
-///
-/// Checks:
-/// 1. Image SHA-256 matches the claim's `instance_digest`.
-/// 2. Signatures verify against public keys in the manifest.
-/// 3. Trust is evaluated according to the supplied policy.
-/// 4. Trust metadata from the manifest is reported if present.
-/// 5. Embedded payload reference is verified with the optional payload MAC key.
-///
-/// # Arguments
-///
-/// * `image_bytes` - Raw image bytes.
-/// * `manifest` - The detached manifest to verify.
-/// * `trust` - Trust policy controlling which keys are trusted.
-///
-/// # Returns
-///
-/// A [`ManifestVerification`] with structured results.
+/// Verify a detached manifest against image bytes using a trust policy.
 #[must_use]
 pub fn verify_detached_manifest(
     image_bytes: &[u8],
@@ -266,22 +192,7 @@ pub fn verify_detached_manifest(
     verify_detached_manifest_with_limits(image_bytes, manifest, trust, Some(&limits))
 }
 
-/// Verify a detached manifest with resource limits.
-///
-/// Like [`verify_detached_manifest`], but enforces [`ResourceLimits`]
-/// on the input image bytes before performing verification. The
-/// resource limits check is performed before the SHA-256 hash computation.
-///
-/// # Arguments
-///
-/// * `image_bytes` - Raw image bytes.
-/// * `manifest` - The detached manifest to verify.
-/// * `trust` - Trust policy controlling which keys are trusted.
-/// * `limits` - Optional resource limits. When `None`, default limits are used.
-///
-/// # Returns
-///
-/// A [`ManifestVerification`] with structured results.
+/// Verify a detached manifest, enforcing [`ResourceLimits`] before hashing.
 #[must_use]
 pub fn verify_detached_manifest_with_limits(
     image_bytes: &[u8],
@@ -292,26 +203,7 @@ pub fn verify_detached_manifest_with_limits(
     verify_detached_manifest_with_limits_and_mac(image_bytes, manifest, trust, limits, None)
 }
 
-/// Verify a detached manifest with resource limits and an optional payload MAC key.
-///
-/// Like [`verify_detached_manifest_with_limits`], but also verifies
-/// embedded HMAC payload references when a MAC key is provided.
-///
-/// # Arguments
-///
-/// * `image_bytes` - Raw image bytes.
-/// * `manifest` - The detached manifest to verify.
-/// * `trust` - Trust policy controlling which keys are trusted.
-/// * `limits` - Optional resource limits. When `None`, default limits are used.
-/// * `payload_mac_key` - Optional HMAC key for embedded payload verification.
-///   When `Some`, HMAC-protected payloads are verified with this key.
-///   When `None` and an HMAC payload is found, `EmbeddedReferenceStatus::AuthenticationKeyMissing`
-///   is returned. When `Some` and the key is wrong,
-///   `EmbeddedReferenceStatus::AuthenticationFailed` is returned.
-///
-/// # Returns
-///
-/// A [`ManifestVerification`] with structured results.
+/// Verify a detached manifest with limits and an optional HMAC key for embedded references.
 #[must_use]
 pub fn verify_detached_manifest_with_limits_and_mac(
     image_bytes: &[u8],
@@ -349,8 +241,6 @@ pub fn verify_detached_manifest_with_limits_and_mac(
     )
 }
 
-/// Read an image's dimensions from its header only, rejecting images whose
-/// dimensions exceed the caller's [`ResourceLimits`].
 fn image_dimensions_within_limits(
     image_bytes: &[u8],
     limits: &ResourceLimits,
@@ -363,6 +253,19 @@ fn image_dimensions_within_limits(
     Some((width, height))
 }
 
+fn classify_invalid_embedded_payload(raw: &[u8], mac_key: &[u8]) -> EmbeddedReferenceStatus {
+    if raw.len() < V3_CORE_SIZE || !raw.starts_with(&V3_MAGIC) || raw[2] != V3_PAYLOAD_VERSION {
+        return EmbeddedReferenceStatus::Malformed;
+    }
+    match AuthAlgorithm::from_byte(raw[29]) {
+        Some(AuthAlgorithm::HmacSha256Truncated) if mac_key.is_empty() => {
+            EmbeddedReferenceStatus::AuthenticationKeyMissing
+        }
+        Some(AuthAlgorithm::HmacSha256Truncated) => EmbeddedReferenceStatus::AuthenticationFailed,
+        _ => EmbeddedReferenceStatus::Malformed,
+    }
+}
+
 #[cfg_attr(not(feature = "signatures"), allow(unused_variables))]
 fn verify_detached_manifest_inner(
     image_bytes: &[u8],
@@ -373,11 +276,9 @@ fn verify_detached_manifest_inner(
     #[cfg(not(feature = "signatures"))] caller_verifying_keys: &[()],
     limits: &ResourceLimits,
 ) -> ManifestVerification {
-    let mut builder = VerificationReport::builder();
+    let builder = VerificationReport::builder();
 
-    // 0. Validate manifest structure before any expensive work.
-    // Duplicate/conflicting key records must be rejected before hashing,
-    // signature verification, image decode, or embedded reference extraction.
+    // Reject conflicting key records before hashing, verifying, decoding, or extracting.
     let manifest_valid = manifest.validate().is_ok();
     if !manifest_valid {
         let report = builder.build();
@@ -389,315 +290,28 @@ fn verify_detached_manifest_inner(
         };
     }
 
-    // 1. Verify instance digest
-    let mut hasher = Sha256::new();
-    hasher.update(image_bytes);
-    let image_hash = hasher.finalize();
-    let image_digest = format!("sha256:{}", hex::encode(image_hash));
-    let instance_digest_match = image_digest == manifest.claim.instance_digest;
+    let instance_digest_match = image_digest_matches_claim(image_bytes, manifest);
+    let (mut builder, any_signature_trusted) =
+        verify_signature_records(builder, manifest, trust, caller_verifying_keys);
 
-    // 2. Verify signatures
-    let mut _any_signature_valid = false;
-    let mut _any_signature_trusted = false;
+    // Trust comes only from the caller policy; manifest trust_metadata is informational.
+    if let Some(trust_evaluation) = evaluate_trust(manifest, any_signature_trusted) {
+        builder = builder.with_trust(trust_evaluation);
+    }
 
-    for sig_record in &manifest.signatures {
-        if sig_record.algorithm != "ed25519" {
-            builder = builder.add_signature(
-                SignatureVerification::builder()
-                    .present(true)
-                    .structurally_valid(false)
-                    .source(FieldSource::DetachedManifest)
-                    .build(),
-            );
-            continue;
-        }
+    let bindings = evaluate_bindings(image_bytes, manifest, limits, instance_digest_match);
+    let report = builder.with_bindings(bindings).build();
 
-        let sig_bytes = match hex::decode(&sig_record.signature) {
-            Ok(b) => b,
-            Err(_) => {
-                builder = builder.add_signature(
-                    SignatureVerification::builder()
-                        .present(true)
-                        .structurally_valid(false)
-                        .source(FieldSource::DetachedManifest)
-                        .build(),
-                );
-                continue;
-            }
+    let embedded_reference_status =
+        check_embedded_reference(image_bytes, manifest, payload_mac_key, limits);
+    if embedded_reference_status == EmbeddedReferenceStatus::VersionMismatch {
+        return ManifestVerification {
+            report,
+            instance_digest_match,
+            manifest_valid: true,
+            embedded_reference_status,
         };
-
-        // Find matching public key in manifest
-        let matching_key = manifest
-            .public_keys
-            .iter()
-            .find(|k| k.key_id == sig_record.key_id);
-
-        // Determine whether a caller-owned trusted verifying key matches this
-        // signature's key ID. When present, verification uses the caller-owned
-        // key bytes directly and requires manifest key bytes (if any) to match.
-        #[cfg(feature = "signatures")]
-        let trusted_vk: Option<&crate::signing::VerifyingKey> = caller_verifying_keys
-            .iter()
-            .find(|t| t.key_id == sig_record.key_id)
-            .map(|t| &t.key);
-        #[cfg(not(feature = "signatures"))]
-        let trusted_vk: Option<()> = None;
-
-        #[cfg(feature = "signatures")]
-        {
-            // Decide which key bytes to use for verification and whether key
-            // material binding holds.
-            let (verify_key_bytes, key_material_matched): (Option<[u8; 32]>, bool) =
-                if let Some(vk) = trusted_vk {
-                    // Caller-owned key: verify with caller bytes, require manifest
-                    // bytes (if present) to match.
-                    let caller_bytes = *vk.as_bytes();
-                    let matched = if let Some(entry) = matching_key {
-                        if entry.algorithm != "ed25519" {
-                            false
-                        } else if let Ok(manifest_bytes) = hex::decode(&entry.key_bytes) {
-                            manifest_bytes.as_slice() == caller_bytes.as_slice()
-                        } else {
-                            false
-                        }
-                    } else {
-                        // No manifest key entry — caller key used directly.
-                        true
-                    };
-                    (Some(caller_bytes), matched)
-                } else if let Some(entry) = matching_key {
-                    // Key-ID-only trust or no caller key: use manifest bytes.
-                    if entry.algorithm != "ed25519" {
-                        (None, true)
-                    } else if let Ok(pub_bytes_vec) = hex::decode(&entry.key_bytes) {
-                        if pub_bytes_vec.len() == 32 {
-                            let mut raw = [0u8; 32];
-                            raw.copy_from_slice(&pub_bytes_vec);
-                            (Some(raw), true)
-                        } else {
-                            (None, true)
-                        }
-                    } else {
-                        (None, true)
-                    }
-                } else {
-                    (None, true)
-                };
-
-            if let Some(raw_pub) = verify_key_bytes {
-                let vk = match crate::signing::VerifyingKey::from_bytes(
-                    raw_pub,
-                    sig_record.key_id.clone(),
-                ) {
-                    Ok(vk) => vk,
-                    Err(_) => {
-                        builder = builder.add_signature(
-                            SignatureVerification::builder()
-                                .present(true)
-                                .structurally_valid(false)
-                                .key_material_matched(key_material_matched)
-                                .source(FieldSource::DetachedManifest)
-                                .build(),
-                        );
-                        continue;
-                    }
-                };
-
-                let claim_bytes = manifest.claim.canonical_bytes();
-                let result = vk.verify(&claim_bytes, &sig_bytes);
-
-                let is_valid = result == crate::signing::SignatureResult::Valid;
-                _any_signature_valid = _any_signature_valid || is_valid;
-
-                let key_id_matched = match trust {
-                    TrustPolicy::TrustNone => false,
-                    TrustPolicy::TrustKeys(keys) => keys.iter().any(|t| t == &sig_record.key_id),
-                    TrustPolicy::TrustCallback(f) => f(&sig_record.key_id),
-                } || {
-                    #[cfg(feature = "signatures")]
-                    {
-                        caller_verifying_keys
-                            .iter()
-                            .any(|t| t.key_id == sig_record.key_id)
-                    }
-                    #[cfg(not(feature = "signatures"))]
-                    {
-                        false
-                    }
-                };
-
-                // Trusted requires: key ID matched AND cryptographically valid
-                // AND (if caller-owned key was used) key material binding holds.
-                let sig_trusted = key_id_matched && is_valid && key_material_matched;
-                _any_signature_trusted = _any_signature_trusted || sig_trusted;
-
-                builder = builder.add_signature(
-                    SignatureVerification::builder()
-                        .present(true)
-                        .structurally_valid(true)
-                        .cryptographically_valid(is_valid)
-                        .public_key_id(sig_record.key_id.clone())
-                        .key_id_matched(key_id_matched)
-                        .key_material_matched(key_material_matched)
-                        .trusted(sig_trusted)
-                        .source(FieldSource::DetachedManifest)
-                        .build(),
-                );
-            } else {
-                builder = builder.add_signature(
-                    SignatureVerification::builder()
-                        .present(true)
-                        .structurally_valid(false)
-                        .key_material_matched(key_material_matched)
-                        .source(FieldSource::DetachedManifest)
-                        .build(),
-                );
-            }
-        }
-        #[cfg(not(feature = "signatures"))]
-        {
-            builder = builder.add_signature(
-                SignatureVerification::builder()
-                    .present(true)
-                    .structurally_valid(true)
-                    .cryptographically_valid(false)
-                    .source(FieldSource::DetachedManifest)
-                    .build(),
-            );
-        }
     }
-
-    // 3. Trust evaluation is derived solely from the caller-supplied TrustPolicy.
-    // The manifest's trust_metadata is never used to set the trust outcome.
-    // A malicious manifest claiming `trusted: true` must not influence the
-    // report. The overall trust reflects whether any signature was both
-    // cryptographically valid AND matched a trusted key via the caller policy.
-    let overall_trusted = _any_signature_trusted;
-    if let Some(ref trust) = manifest.trust_metadata {
-        builder = builder.with_trust(
-            crate::verification::report::TrustEvaluation::builder()
-                .trust_model(&trust.trust_model)
-                .trusted(overall_trusted)
-                .reason(if overall_trusted {
-                    "caller-trusted key produced valid signature"
-                } else {
-                    "trust_metadata from manifest is informational only; no caller-trusted key produced a valid signature"
-                })
-                .build(),
-        );
-    } else if overall_trusted {
-        builder = builder.with_trust(
-            crate::verification::report::TrustEvaluation::builder()
-                .trust_model("caller")
-                .trusted(true)
-                .reason("caller-trusted key produced valid signature")
-                .build(),
-        );
-    }
-
-    // 4. Set binding verification (instance digest + format + dimensions + file size)
-    let actual_format = crate::types::ImageOutputFormat::from_magic_bytes(image_bytes)
-        .map(|f| format!("{:?}", f).to_lowercase())
-        .unwrap_or_default();
-    let format_valid = actual_format == manifest.claim.format;
-
-    // Header-only dimension read under the caller's limits: a full raster
-    // decode here would allocate for a comparison that needs two integers,
-    // and an over-limit image must fail the binding check rather than be
-    // silently reported as `(0, 0)`.
-    let (actual_width, actual_height) =
-        image_dimensions_within_limits(image_bytes, limits).unwrap_or_default();
-    let dimensions_valid =
-        actual_width == manifest.claim.width && actual_height == manifest.claim.height;
-
-    let file_size_valid = (image_bytes.len() as u64) == manifest.claim.file_size;
-
-    builder = builder.with_bindings(
-        crate::verification::report::BindingVerification::builder()
-            .instance_digest_present(!manifest.claim.instance_digest.is_empty())
-            .instance_digest_valid(instance_digest_match)
-            .format_valid(format_valid)
-            .dimensions_valid(dimensions_valid)
-            .file_size_valid(file_size_valid)
-            .build(),
-    );
-
-    let report = builder.build();
-
-    let embedded_reference_status = match &manifest.embedded_reference {
-        None => EmbeddedReferenceStatus::NotProvided,
-        Some(reference) => {
-            let extractor =
-                crate::protected::steganography::SteganographyProtector::with_resource_limits(
-                    limits.clone(),
-                );
-            let mac_key = payload_mac_key.unwrap_or(&[]);
-            let (status, raw_bytes) =
-                extractor.verify_and_extract_raw_for_detailed(image_bytes, mac_key);
-
-            match status {
-                crate::VerificationStatus::Verified => {
-                    if let Some(payload) = raw_bytes.as_ref().and_then(|raw| {
-                        crate::protected::steganography::SteganographyProtector::parse_verified_payload(
-                            raw,
-                        )
-                    }) {
-                        if payload.version() != reference.payload_version {
-                            return ManifestVerification {
-                                report,
-                                instance_digest_match,
-                                manifest_valid: true,
-                                embedded_reference_status: EmbeddedReferenceStatus::VersionMismatch,
-                            };
-                        }
-                        match payload.raw_payload() {
-                            Some(raw) => {
-                                let mut hasher = Sha256::new();
-                                hasher.update(raw);
-                                let actual_digest =
-                                    format!("sha256:{}", hex::encode(hasher.finalize()));
-                                if actual_digest != reference.payload_digest {
-                                    EmbeddedReferenceStatus::DigestMismatch
-                                } else {
-                                    EmbeddedReferenceStatus::PresentValid
-                                }
-                            }
-                            None => EmbeddedReferenceStatus::Malformed,
-                        }
-                    } else {
-                        EmbeddedReferenceStatus::Malformed
-                    }
-                }
-                crate::VerificationStatus::Invalid => {
-                    // Payload found but verification failed.
-                    // Use raw bytes to determine if this is due to missing/wrong HMAC key.
-                    if let Some(raw) = raw_bytes {
-                        // Check if this is a v3 payload with HMAC auth
-                        if raw.len() > 30 && raw[0] == 0x53 && raw[1] == 0x45 {
-                            let auth_algo = raw[29];
-                            if auth_algo == 2 {
-                                // HMAC payload
-                                if mac_key.is_empty() {
-                                    EmbeddedReferenceStatus::AuthenticationKeyMissing
-                                } else {
-                                    EmbeddedReferenceStatus::AuthenticationFailed
-                                }
-                            } else {
-                                // CRC payload — verification failed for other reasons
-                                EmbeddedReferenceStatus::Malformed
-                            }
-                        } else {
-                            EmbeddedReferenceStatus::Malformed
-                        }
-                    } else {
-                        // No raw bytes available — payload not found
-                        EmbeddedReferenceStatus::Stripped
-                    }
-                }
-                crate::VerificationStatus::NotFound => EmbeddedReferenceStatus::Stripped,
-            }
-        }
-    };
 
     ManifestVerification {
         report,
@@ -707,21 +321,316 @@ fn verify_detached_manifest_inner(
     }
 }
 
-/// Verify a detached manifest against image bytes using a flat key-ID set.
-///
-/// This is a backward-compatible wrapper around [`verify_detached_manifest`]
-/// that accepts the legacy `expected_keys` parameter.
-///
-/// # Arguments
-///
-/// * `image_bytes` - Raw image bytes.
-/// * `manifest` - The detached manifest to verify.
-/// * `expected_keys` - Optional list of trusted public key identifiers.
-///   If `None`, [`TrustPolicy::TrustNone`] is used.
-///
-/// # Returns
-///
-/// A [`ManifestVerification`] with structured results.
+fn image_digest_matches_claim(image_bytes: &[u8], manifest: &DetachedManifest) -> bool {
+    let mut hasher = Sha256::new();
+    hasher.update(image_bytes);
+    let image_hash = hasher.finalize();
+    let image_digest = format!("sha256:{}", hex::encode(image_hash));
+    image_digest == manifest.claim.instance_digest
+}
+
+fn verify_signature_records(
+    mut builder: VerificationReportBuilder,
+    manifest: &DetachedManifest,
+    trust: &TrustPolicy,
+    #[cfg(feature = "signatures")] caller_verifying_keys: &[TrustedVerifyingKey],
+    #[cfg(not(feature = "signatures"))] caller_verifying_keys: &[()],
+) -> (VerificationReportBuilder, bool) {
+    let mut any_signature_trusted = false;
+    for sig_record in &manifest.signatures {
+        let (verification, sig_trusted) =
+            verify_signature_record(manifest, sig_record, trust, caller_verifying_keys);
+        any_signature_trusted = any_signature_trusted || sig_trusted;
+        builder = builder.add_signature(verification);
+    }
+    (builder, any_signature_trusted)
+}
+
+#[cfg_attr(not(feature = "signatures"), allow(unused_variables))]
+fn verify_signature_record(
+    manifest: &DetachedManifest,
+    sig_record: &SignatureRecord,
+    trust: &TrustPolicy,
+    #[cfg(feature = "signatures")] caller_verifying_keys: &[TrustedVerifyingKey],
+    #[cfg(not(feature = "signatures"))] caller_verifying_keys: &[()],
+) -> (SignatureVerification, bool) {
+    if sig_record.algorithm != "ed25519" {
+        return (
+            SignatureVerification::builder()
+                .present(true)
+                .structurally_valid(false)
+                .source(FieldSource::DetachedManifest)
+                .build(),
+            false,
+        );
+    }
+
+    let sig_bytes = match hex::decode(&sig_record.signature) {
+        Ok(b) => b,
+        Err(_) => {
+            return (
+                SignatureVerification::builder()
+                    .present(true)
+                    .structurally_valid(false)
+                    .source(FieldSource::DetachedManifest)
+                    .build(),
+                false,
+            );
+        }
+    };
+
+    #[cfg(feature = "signatures")]
+    {
+        verify_signature_with_keys(
+            manifest,
+            sig_record,
+            trust,
+            &sig_bytes,
+            caller_verifying_keys,
+        )
+    }
+    #[cfg(not(feature = "signatures"))]
+    {
+        (
+            SignatureVerification::builder()
+                .present(true)
+                .structurally_valid(true)
+                .cryptographically_valid(false)
+                .source(FieldSource::DetachedManifest)
+                .build(),
+            false,
+        )
+    }
+}
+
+#[cfg(feature = "signatures")]
+fn verify_signature_with_keys(
+    manifest: &DetachedManifest,
+    sig_record: &SignatureRecord,
+    trust: &TrustPolicy,
+    sig_bytes: &[u8],
+    caller_verifying_keys: &[TrustedVerifyingKey],
+) -> (SignatureVerification, bool) {
+    let matching_key = manifest
+        .public_keys
+        .iter()
+        .find(|k| k.key_id == sig_record.key_id);
+
+    // Caller-owned key bytes take precedence and must match manifest key bytes when present.
+    let trusted_vk: Option<&crate::signing::VerifyingKey> = caller_verifying_keys
+        .iter()
+        .find(|t| t.key_id == sig_record.key_id)
+        .map(|t| &t.key);
+
+    let (verify_key_bytes, key_material_matched) = resolve_verify_key(trusted_vk, matching_key);
+
+    if let Some(raw_pub) = verify_key_bytes {
+        let vk = match crate::signing::VerifyingKey::from_bytes(raw_pub, sig_record.key_id.clone())
+        {
+            Ok(vk) => vk,
+            Err(_) => {
+                return (
+                    SignatureVerification::builder()
+                        .present(true)
+                        .structurally_valid(false)
+                        .key_material_matched(key_material_matched)
+                        .source(FieldSource::DetachedManifest)
+                        .build(),
+                    false,
+                );
+            }
+        };
+
+        let claim_bytes = manifest.claim.canonical_bytes();
+        let result = vk.verify(&claim_bytes, sig_bytes);
+
+        let is_valid = result == crate::signing::SignatureResult::Valid;
+        let key_id_matched = signature_key_id_matched(trust, sig_record, caller_verifying_keys);
+
+        // Trust requires key-ID match, valid signature, and key-material binding.
+        let sig_trusted = key_id_matched && is_valid && key_material_matched;
+        (
+            SignatureVerification::builder()
+                .present(true)
+                .structurally_valid(true)
+                .cryptographically_valid(is_valid)
+                .public_key_id(sig_record.key_id.clone())
+                .key_id_matched(key_id_matched)
+                .key_material_matched(key_material_matched)
+                .trusted(sig_trusted)
+                .source(FieldSource::DetachedManifest)
+                .build(),
+            sig_trusted,
+        )
+    } else {
+        (
+            SignatureVerification::builder()
+                .present(true)
+                .structurally_valid(false)
+                .key_material_matched(key_material_matched)
+                .source(FieldSource::DetachedManifest)
+                .build(),
+            false,
+        )
+    }
+}
+
+#[cfg(feature = "signatures")]
+fn resolve_verify_key(
+    trusted_vk: Option<&crate::signing::VerifyingKey>,
+    matching_key: Option<&crate::detached::manifest::PublicKeyEntry>,
+) -> (Option<[u8; 32]>, bool) {
+    if let Some(vk) = trusted_vk {
+        let caller_bytes = *vk.as_bytes();
+        let matched = if let Some(entry) = matching_key {
+            if entry.algorithm != "ed25519" {
+                false
+            } else if let Ok(manifest_bytes) = hex::decode(&entry.key_bytes) {
+                manifest_bytes.as_slice() == caller_bytes.as_slice()
+            } else {
+                false
+            }
+        } else {
+            true
+        };
+        (Some(caller_bytes), matched)
+    } else if let Some(entry) = matching_key {
+        if entry.algorithm != "ed25519" {
+            (None, true)
+        } else if let Ok(pub_bytes_vec) = hex::decode(&entry.key_bytes) {
+            if pub_bytes_vec.len() == 32 {
+                let mut raw = [0u8; 32];
+                raw.copy_from_slice(&pub_bytes_vec);
+                (Some(raw), true)
+            } else {
+                (None, true)
+            }
+        } else {
+            (None, true)
+        }
+    } else {
+        (None, true)
+    }
+}
+
+#[cfg(feature = "signatures")]
+fn signature_key_id_matched(
+    trust: &TrustPolicy,
+    sig_record: &SignatureRecord,
+    caller_verifying_keys: &[TrustedVerifyingKey],
+) -> bool {
+    (match trust {
+        TrustPolicy::TrustNone => false,
+        TrustPolicy::TrustKeys(keys) => keys.iter().any(|t| t == &sig_record.key_id),
+        TrustPolicy::TrustCallback(f) => f(&sig_record.key_id),
+    }) || caller_verifying_keys
+        .iter()
+        .any(|t| t.key_id == sig_record.key_id)
+}
+
+fn evaluate_trust(manifest: &DetachedManifest, overall_trusted: bool) -> Option<TrustEvaluation> {
+    if let Some(ref trust) = manifest.trust_metadata {
+        Some(
+            TrustEvaluation::builder()
+                .trust_model(&trust.trust_model)
+                .trusted(overall_trusted)
+                .reason(if overall_trusted {
+                    "caller-trusted key produced valid signature"
+                } else {
+                    "trust_metadata from manifest is informational only; no caller-trusted key produced a valid signature"
+                })
+                .build(),
+        )
+    } else if overall_trusted {
+        Some(
+            TrustEvaluation::builder()
+                .trust_model("caller")
+                .trusted(true)
+                .reason("caller-trusted key produced valid signature")
+                .build(),
+        )
+    } else {
+        None
+    }
+}
+
+fn evaluate_bindings(
+    image_bytes: &[u8],
+    manifest: &DetachedManifest,
+    limits: &ResourceLimits,
+    instance_digest_match: bool,
+) -> BindingVerification {
+    let actual_format = crate::types::ImageOutputFormat::from_magic_bytes(image_bytes)
+        .map(|f| format!("{:?}", f).to_lowercase())
+        .unwrap_or_default();
+    let format_valid = actual_format == manifest.claim.format;
+
+    // Read header dimensions only; over-limit images fail the binding check rather than report (0, 0).
+    let (actual_width, actual_height) =
+        image_dimensions_within_limits(image_bytes, limits).unwrap_or_default();
+    let dimensions_valid =
+        actual_width == manifest.claim.width && actual_height == manifest.claim.height;
+
+    let file_size_valid = (image_bytes.len() as u64) == manifest.claim.file_size;
+
+    BindingVerification::builder()
+        .instance_digest_present(!manifest.claim.instance_digest.is_empty())
+        .instance_digest_valid(instance_digest_match)
+        .format_valid(format_valid)
+        .dimensions_valid(dimensions_valid)
+        .file_size_valid(file_size_valid)
+        .build()
+}
+
+fn check_embedded_reference(
+    image_bytes: &[u8],
+    manifest: &DetachedManifest,
+    payload_mac_key: Option<&[u8]>,
+    limits: &ResourceLimits,
+) -> EmbeddedReferenceStatus {
+    let Some(reference) = &manifest.embedded_reference else {
+        return EmbeddedReferenceStatus::NotProvided;
+    };
+    let extractor = crate::protected::steganography::SteganographyProtector::with_resource_limits(
+        limits.clone(),
+    );
+    let mac_key = payload_mac_key.unwrap_or(&[]);
+    let (status, raw_bytes) = extractor.verify_and_extract_raw_for_detailed(image_bytes, mac_key);
+
+    match status {
+        crate::VerificationStatus::Verified => {
+            if let Some(payload) = raw_bytes.as_ref().and_then(|raw| {
+                crate::protected::steganography::SteganographyProtector::parse_verified_payload(raw)
+            }) {
+                if payload.version() != reference.payload_version {
+                    return EmbeddedReferenceStatus::VersionMismatch;
+                }
+                match payload.raw_payload() {
+                    Some(raw) => {
+                        let mut hasher = Sha256::new();
+                        hasher.update(raw);
+                        let actual_digest = format!("sha256:{}", hex::encode(hasher.finalize()));
+                        if actual_digest != reference.payload_digest {
+                            EmbeddedReferenceStatus::DigestMismatch
+                        } else {
+                            EmbeddedReferenceStatus::PresentValid
+                        }
+                    }
+                    None => EmbeddedReferenceStatus::Malformed,
+                }
+            } else {
+                EmbeddedReferenceStatus::Malformed
+            }
+        }
+        crate::VerificationStatus::Invalid => match raw_bytes {
+            Some(raw) => classify_invalid_embedded_payload(&raw, mac_key),
+            None => EmbeddedReferenceStatus::Stripped,
+        },
+        crate::VerificationStatus::NotFound => EmbeddedReferenceStatus::Stripped,
+    }
+}
+
+/// Verify a detached manifest using a legacy flat set of trusted key IDs.
 #[must_use]
 pub fn verify_detached_manifest_with_keys(
     image_bytes: &[u8],
@@ -731,20 +640,7 @@ pub fn verify_detached_manifest_with_keys(
     verify_detached_manifest_with_keys_and_mac(image_bytes, manifest, expected_keys, None)
 }
 
-/// Like [`verify_detached_manifest_with_keys`], but also verifies
-/// embedded HMAC payload references when a MAC key is provided.
-///
-/// # Arguments
-///
-/// * `image_bytes` - Raw image bytes.
-/// * `manifest` - The detached manifest to verify.
-/// * `expected_keys` - Optional list of trusted public key identifiers.
-///   If `None`, [`TrustPolicy::TrustNone`] is used.
-/// * `payload_mac_key` - Optional HMAC key for embedded payload verification.
-///
-/// # Returns
-///
-/// A [`ManifestVerification`] with structured results.
+/// Like [`verify_detached_manifest_with_keys`], with an optional HMAC key for embedded references.
 #[must_use]
 pub fn verify_detached_manifest_with_keys_and_mac(
     image_bytes: &[u8],
@@ -766,28 +662,7 @@ pub fn verify_detached_manifest_with_keys_and_mac(
     )
 }
 
-/// Verify a detached manifest with full caller-owned key support.
-///
-/// This additive function accepts [`DetachedVerificationOptions`] which allows
-/// the caller to supply:
-/// - A [`TrustPolicy`] for key-ID-based trust evaluation
-/// - Caller-owned verifying keys that bind key IDs to exact Ed25519 public key bytes
-/// - An optional HMAC key for embedded payload verification
-/// - Optional resource limits
-///
-/// When caller-owned verifying keys are provided, the manifest cannot substitute
-/// alternative key bytes under a trusted key ID. This is the recommended function
-/// for `verify-manifest --key` and similar CLI operations.
-///
-/// # Arguments
-///
-/// * `image_bytes` - Raw image bytes.
-/// * `manifest` - The detached manifest to verify.
-/// * `options` - Verification options including trust policy, caller keys, and limits.
-///
-/// # Returns
-///
-/// A [`ManifestVerification`] with structured results.
+/// Verify a detached manifest with caller-owned keys, optional MAC key, and limits.
 #[must_use]
 pub fn verify_detached_manifest_with_options(
     image_bytes: &[u8],
@@ -837,5 +712,85 @@ pub fn verify_detached_manifest_with_options(
             &[],
             limits,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v3_header_with_auth(auth: u8) -> Vec<u8> {
+        let mut raw = vec![0u8; V3_CORE_SIZE];
+        raw[0..2].copy_from_slice(&V3_MAGIC);
+        raw[2] = V3_PAYLOAD_VERSION;
+        raw[29] = auth;
+        raw
+    }
+
+    #[test]
+    fn truncated_payload_is_malformed() {
+        let raw = v3_header_with_auth(AuthAlgorithm::HmacSha256Truncated as u8);
+        assert_eq!(
+            classify_invalid_embedded_payload(&raw[..V3_CORE_SIZE - 1], &[]),
+            EmbeddedReferenceStatus::Malformed
+        );
+    }
+
+    #[test]
+    fn hmac_payload_distinguishes_missing_key_from_auth_failure() {
+        let raw = v3_header_with_auth(AuthAlgorithm::HmacSha256Truncated as u8);
+        assert_eq!(
+            classify_invalid_embedded_payload(&raw, &[]),
+            EmbeddedReferenceStatus::AuthenticationKeyMissing
+        );
+        assert_eq!(
+            classify_invalid_embedded_payload(&raw, b"secret"),
+            EmbeddedReferenceStatus::AuthenticationFailed
+        );
+    }
+
+    #[test]
+    fn non_hmac_payloads_are_malformed() {
+        for auth in [
+            AuthAlgorithm::None,
+            AuthAlgorithm::Crc32,
+            AuthAlgorithm::Ed25519,
+        ] {
+            let raw = v3_header_with_auth(auth as u8);
+            assert_eq!(
+                classify_invalid_embedded_payload(&raw, b"secret"),
+                EmbeddedReferenceStatus::Malformed
+            );
+            assert_eq!(
+                classify_invalid_embedded_payload(&raw, &[]),
+                EmbeddedReferenceStatus::Malformed
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_magic_or_version_is_malformed() {
+        let mut raw = v3_header_with_auth(AuthAlgorithm::HmacSha256Truncated as u8);
+        raw[0] = 0;
+        assert_eq!(
+            classify_invalid_embedded_payload(&raw, &[]),
+            EmbeddedReferenceStatus::Malformed
+        );
+
+        let mut raw = v3_header_with_auth(AuthAlgorithm::HmacSha256Truncated as u8);
+        raw[2] = V3_PAYLOAD_VERSION + 1;
+        assert_eq!(
+            classify_invalid_embedded_payload(&raw, &[]),
+            EmbeddedReferenceStatus::Malformed
+        );
+    }
+
+    #[test]
+    fn unknown_auth_algorithm_is_malformed() {
+        let raw = v3_header_with_auth(0xFF);
+        assert_eq!(
+            classify_invalid_embedded_payload(&raw, &[]),
+            EmbeddedReferenceStatus::Malformed
+        );
     }
 }

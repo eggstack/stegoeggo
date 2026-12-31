@@ -9,13 +9,7 @@
  */
 export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
 
-/**
- * Hidden-marker configuration.
- *
- * Use the static factories rather than a bare object literal: `tileSize` is
- * only meaningful for the `tiled` kind and is validated against the canonical
- * `32..=1024` range.
- */
+/** Hidden-marker configuration; construct via the static factories, which validate `tileSize`. */
 export declare class HiddenMarkerMode {
   /** No hidden-marker work at all. */
   static disabled(): HiddenMarkerMode
@@ -23,10 +17,7 @@ export declare class HiddenMarkerMode {
   static seedOnly(): HiddenMarkerMode
   /** Non-tiled LSB/DCT hidden marker. */
   static bestEffort(): HiddenMarkerMode
-  /**
-   * Crop-resistant tiled hidden marker. `tileSize` must be within the
-   * canonical `32..=1024` range.
-   */
+  /** Crop-resistant tiled hidden marker with `tileSize` in `32..=1024`. */
   static tiled(tileSize: number): HiddenMarkerMode
   /** The hidden-marker strategy. */
   get kind(): HiddenMarkerKind
@@ -72,14 +63,7 @@ export declare class ProcessingOptions {
   get timestampOverride(): string | null
 }
 
-/**
- * The canonical protection request.
- *
- * Every protection operation delegates to `ProtectionRequest` and the
- * canonical `process_request_bytes*` byte API. Deprecated `ProtectionLevel`,
- * `ProtectionContext`, and `EvidenceProfile` adapters are intentionally not
- * projected here.
- */
+/** The canonical protection request. */
 export declare class ProtectionRequest {
   /** Metadata-only protection: the fastest path. */
   static metadataOnly(notice: RightsNotice, policy: RightsPolicy): ProtectionRequest
@@ -87,13 +71,7 @@ export declare class ProtectionRequest {
   static withHiddenMarker(notice: RightsNotice, policy: RightsPolicy): ProtectionRequest
   /** Protection from a named channel preset. */
   static fromPreset(preset: ProtectionPreset, notice: RightsNotice, policy: RightsPolicy): ProtectionRequest
-  /**
-   * Sets the steganographic seed as a full-width `bigint`.
-   *
-   * `0` is a valid seed. Values above `Number.MAX_SAFE_INTEGER` are
-   * preserved exactly because the value never passes through a JavaScript
-   * `number`.
-   */
+  /** Sets the steganographic seed as a full-width `bigint` (`0` is valid). */
   withSeed(seed: bigint): ProtectionRequest
   /** Sets the embedding intensity in `0.0..=1.0`. */
   withIntensity(intensity: number): ProtectionRequest
@@ -111,19 +89,11 @@ export declare class ProtectionRequest {
   withStegoRedundancy(redundancy: number): ProtectionRequest
   /** Sets the 4-byte provenance content hash. */
   withContentHash(hash: Uint8Array): ProtectionRequest
-  /**
-   * Sets the deterministic notice-applied-at timestamp override.
-   *
-   * Without an override the canonical resolver uses wall-clock time, so two
-   * invocations of the same request are not byte-identical.
-   */
+  /** Sets the deterministic timestamp override; otherwise wall-clock time is used. */
   withTimestampOverride(timestamp: string): ProtectionRequest
   /** Replaces the whole processing-options block. */
   withProcessing(processing: ProcessingOptions): ProtectionRequest
-  /**
-   * Sets the HMAC/MAC key. The bytes are never echoed back into reports,
-   * errors, or generated declarations.
-   */
+  /** Sets the HMAC/MAC key; key bytes are never echoed into reports or errors. */
   withMacKey(key: Uint8Array): ProtectionRequest
   /** Applies parser hardening limits for untrusted input. */
   withResourceLimits(limits: ResourceLimits): ProtectionRequest
@@ -149,20 +119,11 @@ export declare class ProtectionRequest {
   get timestampOverride(): string | null
 }
 
-/**
- * Parser hardening limits applied to untrusted input.
- *
- * `ResourceLimits.defaults()` returns the canonical defaults; a
- * `ResourceLimitsBuilder` derives a customized set.
- */
+/** Parser hardening limits applied to untrusted input. */
 export declare class ResourceLimits {
   /** Returns the canonical default limits. */
   static defaults(): ResourceLimits
-  /**
-   * Starts a builder. Like the canonical `ResourceLimits::builder()`, the
-   * new builder starts from the canonical defaults rather than from this
-   * value.
-   */
+  /** Starts a builder seeded with the canonical defaults rather than this value. */
   toBuilder(): ResourceLimitsBuilder
   /** Maximum accepted input size in bytes. */
   get maxInputBytes(): number
@@ -202,13 +163,7 @@ export declare class ResourceLimits {
   get maxVerificationSeeds(): number
 }
 
-/**
- * Chainable builder for [`ResourceLimits`].
- *
- * The builder is immutable: every `with*` call returns a new builder, so a
- * partially configured builder can be shared safely. Limits that are never set
- * fall back to the canonical defaults.
- */
+/** Immutable chainable builder for [`ResourceLimits`]; unset limits keep defaults. */
 export declare class ResourceLimitsBuilder {
   /** Starts a builder seeded with the canonical default limits. */
   static new(): ResourceLimitsBuilder
@@ -252,12 +207,7 @@ export declare class ResourceLimitsBuilder {
   build(): ResourceLimits
 }
 
-/**
- * The rights/legal notice written into output metadata.
- *
- * Builders are immutable: each `with*` method returns a new notice, so a
- * partially configured notice can be shared safely.
- */
+/** The rights/legal notice written into output metadata. */
 export declare class RightsNotice {
   /** Creates an empty rights notice. */
   constructor()
@@ -371,13 +321,7 @@ export interface BindingVerification {
   fileSizeValid: boolean
 }
 
-/**
- * Detects the encoded image format from its magic bytes.
- *
- * This is a bounded header inspection, not a decode, so it stays synchronous
- * on the JavaScript event-loop thread. Returns the canonical lowercase
- * extension (`"png"`, `"jpg"`, `"webp"`) or `null` when unrecognized.
- */
+/** Detects the format from a bounded header read and returns its lowercase extension, or `null`. */
 export declare function detectFormat(data: Uint8Array): string | null
 
 /** A verification diagnostic message. */
@@ -418,12 +362,7 @@ export declare enum DmiValue {
   ProhibitedSeeConstraints = 'PROHIBITED_SEE_CONSTRAINTS',
 }
 
-/**
- * Stable machine-readable failure codes for the Node binding.
- *
- * These strings are the public `error.code` contract. They are
- * compatibility-sensitive once the first npm publication exists.
- */
+/** Stable machine-readable failure codes; `error.code` is a compatibility contract. */
 export declare enum ErrorCode {
   /** Configuration or request validation failure. */
   InvalidConfig = 'ERR_STEGOEGGO_INVALID_CONFIG',
@@ -507,6 +446,8 @@ export interface ExecutionReport {
 
 /** Where a verification fact was read from. */
 export declare enum FieldSource {
+  /** No value was found for this field. */
+  Unavailable = 'unavailable',
   /** Extracted from XMP metadata. */
   Xmp = 'xmp',
   /** Extracted from legacy non-XMP metadata. */
@@ -519,6 +460,10 @@ export declare enum FieldSource {
   EmbeddedPayloadV3 = 'embeddedPayloadV3',
   /** Extracted from a detached manifest. */
   DetachedManifest = 'detachedManifest',
+  /** Supplied directly by the caller. */
+  CallerSupplied = 'callerSupplied',
+  /** Computed or derived. */
+  Computed = 'computed',
   /** Extracted from JPEG quantization table seed bits. */
   QTableSeed = 'qTableSeed',
 }
@@ -571,13 +516,7 @@ export declare enum MetadataUpdatePolicy {
   PreserveExisting = 'PRESERVE_EXISTING',
 }
 
-/**
- * Structured native error payload projected out of a canonical Rust failure.
- *
- * The public JavaScript error is built from this DTO by the package's thin
- * wrapper so that `code` and the structured fields survive Promise rejection.
- * Field values are `null` when the canonical variant does not carry them.
- */
+/** Structured native error payload projected from a canonical Rust failure. */
 export interface NativeError {
   /** Stable machine-readable code. */
   code: ErrorCode
@@ -607,10 +546,7 @@ export interface NativeError {
   count: number | null
 }
 
-/**
- * Native entry point behind the public `protect` Promise. Copies the
- * JavaScript bytes into Rust-owned storage before scheduling the worker.
- */
+/** Native entry point behind the public `protect` Promise. */
 export declare function protectInternal(data: Uint8Array, request: ProtectionRequest): Promise<ProtectOutcome>
 
 /** A named bundle of protection channels. */
@@ -703,12 +639,7 @@ export interface ResourceUsage {
   peakAllocationsBytes: number
 }
 
-/**
- * The rights policy written into the output metadata.
- *
- * This is the canonical `RightsPolicy` domain model; it is never inferred
- * from intensity, format, or channel selection.
- */
+/** The canonical rights policy, never inferred from intensity, format, or channels. */
 export declare enum RightsPolicy {
   /** No restriction expressed. */
   Unspecified = 'UNSPECIFIED',

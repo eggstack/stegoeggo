@@ -3,23 +3,13 @@ use zeroize::Zeroize;
 
 use crate::Error;
 
-/// Domain separation string for signature computation.
-///
-/// Ed25519 does not provide an application-level context parameter. This
-/// constant is retained for backward compatibility; detached signatures use
-/// the canonical claim bytes directly and are separated by their manifest
-/// signature algorithm and placement.
+/// Domain string retained for compatibility; detached signatures sign canonical claim bytes directly.
 pub const SIGNATURE_DOMAIN: &[u8] = b"StegoEggo-Sig-v1";
 
 /// Maximum key identifier length in bytes.
 pub const MAX_KEY_ID_LENGTH: usize = 32;
 
-/// Ed25519 key pair for signing provenance claims.
-///
-/// Wraps `ed25519_dalek::SigningKey` and a key identifier. The private key
-/// material is zeroized on drop. `Debug` output does not reveal key bytes.
-/// `Serialize`/`Deserialize` are intentionally not implemented to prevent
-/// accidental serialization of private keys.
+/// Ed25519 key pair for signing; secret material is zeroized on drop and intentionally not serializable.
 pub struct SigningKey {
     signing_key: ed25519_dalek::SigningKey,
     secret_bytes: [u8; 32],
@@ -35,9 +25,7 @@ impl std::fmt::Debug for SigningKey {
 }
 
 impl SigningKey {
-    /// Create a signing key from a raw 32-byte seed and a key identifier.
-    ///
-    /// Returns an error if `key_id` exceeds [`MAX_KEY_ID_LENGTH`].
+    /// Create a signing key from a raw 32-byte seed and key ID (max [`MAX_KEY_ID_LENGTH`]).
     pub fn from_bytes(key_bytes: [u8; 32], key_id: Vec<u8>) -> Result<Self, Error> {
         if key_id.len() > MAX_KEY_ID_LENGTH {
             return Err(Error::Config(format!(
@@ -88,10 +76,7 @@ impl SigningKey {
         *self.signing_key.verifying_key().as_bytes()
     }
 
-    /// Export the raw secret key bytes.
-    ///
-    /// This method returns the secret key material. Use with caution.
-    /// The returned bytes are a copy; the original is zeroized on drop.
+    /// Export a copy of the raw secret key bytes.
     pub fn to_bytes(&self) -> [u8; 32] {
         self.secret_bytes
     }
@@ -103,11 +88,7 @@ impl SigningKey {
         sig.to_bytes().to_vec()
     }
 
-    /// Erase key material from memory (best-effort).
-    ///
-    /// Retires the key: both the retained secret bytes and the live signing
-    /// key are replaced with an all-zero key, so `sign()`,
-    /// `public_key_bytes()` and `to_bytes()` agree that this key is gone.
+    /// Retire the key by zeroing both retained secret bytes and the live signing key.
     pub fn zeroize(&mut self) {
         self.secret_bytes.zeroize();
         self.signing_key = ed25519_dalek::SigningKey::from_bytes(&[0u8; 32]);
@@ -120,10 +101,7 @@ impl Drop for SigningKey {
     }
 }
 
-/// Public key for signature verification.
-///
-/// Unlike [`SigningKey`], this type implements `Serialize` and `Deserialize`
-/// so it can be embedded in metadata or distributed to verifiers.
+/// Public key for signature verification, serializable for embedded metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyingKey {
     verifying_key: ed25519_dalek::VerifyingKey,
@@ -131,9 +109,7 @@ pub struct VerifyingKey {
 }
 
 impl VerifyingKey {
-    /// Create from raw key bytes and a key identifier.
-    ///
-    /// Returns an error if the bytes do not encode a valid Ed25519 public key.
+    /// Create from raw key bytes and a key ID; invalid key bytes return an error.
     pub fn from_bytes(key_bytes: [u8; 32], key_id: Vec<u8>) -> Result<Self, Error> {
         let verifying_key = ed25519_dalek::VerifyingKey::from_bytes(&key_bytes)
             .map_err(|e| Error::Crypto(format!("invalid ed25519 public key: {e}")))?;
@@ -235,22 +211,7 @@ impl<'de> Deserialize<'de> for VerifyingKey {
     }
 }
 
-/// Result of low-level signature verification.
-///
-/// This enum reports the cryptographic validity of a signature against a known
-/// public key. It does **not** distinguish between an unknown key and an untrusted
-/// key — both are treated as the same public key for verification purposes.
-///
-/// For trust-aware verification, use
-/// [`VerificationReport::signatures()`](crate::verification::VerificationReport::signatures),
-/// which separately tracks:
-/// - `cryptographically_valid` — the signature is valid for the given key
-/// - `key_id_matched` — the key ID matches the expected key ID
-/// - `trusted` — the key is trusted under the caller's trust policy
-///
-/// `SignatureResult` is intentionally limited to cryptographic validity so that
-/// trust decisions remain caller-owned and are not conflated with signature
-/// correctness.
+/// Low-level cryptographic signature validity; trust decisions remain caller-owned and live in [`VerificationReport::signatures`](crate::verification::VerificationReport::signatures).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignatureResult {
     /// Signature is cryptographically valid for the supplied public key.

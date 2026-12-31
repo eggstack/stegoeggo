@@ -3,9 +3,6 @@ use napi_derive::napi;
 use stegoeggo::ResourceLimits as RustLimits;
 
 /// Parser hardening limits applied to untrusted input.
-///
-/// `ResourceLimits.defaults()` returns the canonical defaults; a
-/// `ResourceLimitsBuilder` derives a customized set.
 #[derive(Clone, Debug)]
 #[napi]
 pub struct ResourceLimits {
@@ -22,9 +19,7 @@ impl ResourceLimits {
         }
     }
 
-    /// Starts a builder. Like the canonical `ResourceLimits::builder()`, the
-    /// new builder starts from the canonical defaults rather than from this
-    /// value.
+    /// Starts a builder seeded with the canonical defaults rather than this value.
     #[must_use]
     #[napi]
     pub fn to_builder(&self) -> ResourceLimitsBuilder {
@@ -146,11 +141,7 @@ impl From<&ResourceLimits> for RustLimits {
     }
 }
 
-/// Chainable builder for [`ResourceLimits`].
-///
-/// The builder is immutable: every `with*` call returns a new builder, so a
-/// partially configured builder can be shared safely. Limits that are never set
-/// fall back to the canonical defaults.
+/// Immutable chainable builder for [`ResourceLimits`]; unset limits keep defaults.
 #[derive(Debug)]
 #[napi]
 pub struct ResourceLimitsBuilder {

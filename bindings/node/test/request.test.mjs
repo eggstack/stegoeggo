@@ -25,11 +25,7 @@ const {
   ErrorCode,
 } = binding()
 
-/**
- * Reads every member of a napi-rs string-enum object.
- *
- * The members are non-enumerable accessors, so `Object.values` sees nothing.
- */
+// Enum members are non-enumerable accessors, so `Object.values` sees nothing.
 function values (enumObject) {
   return Object.getOwnPropertyNames(enumObject).map((key) => enumObject[key])
 }
@@ -85,12 +81,15 @@ test('enum value sets are stable at runtime', () => {
     'METADATA_NOTICE_AND_AUTHENTICATED_PROVENANCE',
   ])
   assert.deepEqual(values(FieldSource), [
+    'unavailable',
     'xmp',
     'legacy',
     'embeddedPayloadV1',
     'embeddedPayloadV2',
     'embeddedPayloadV3',
     'detachedManifest',
+    'callerSupplied',
+    'computed',
     'qTableSeed',
   ])
   assert.deepEqual(values(EvidenceChannel), [

@@ -11,6 +11,8 @@ use stegoeggo::{
 
 static ALLOCATION_COUNT: AtomicUsize = AtomicUsize::new(0);
 static ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
+static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 struct AllocationTracker;
 
@@ -19,19 +21,46 @@ static ALLOCATOR: AllocationTracker = AllocationTracker;
 
 unsafe impl std::alloc::GlobalAlloc for AllocationTracker {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        ALLOCATION_COUNT.fetch_add(1, Ordering::Relaxed);
-        ALLOCATED_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        System.alloc(layout)
+        let ptr = System.alloc(layout);
+        if !ptr.is_null() {
+            ALLOCATION_COUNT.fetch_add(1, Ordering::Relaxed);
+            ALLOCATED_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+            let live = LIVE_BYTES.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
+            let mut peak = PEAK_BYTES.load(Ordering::Relaxed);
+            while live > peak {
+                match PEAK_BYTES.compare_exchange_weak(
+                    peak,
+                    live,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(observed) => peak = observed,
+                }
+            }
+        }
+        ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        System.dealloc(ptr, layout)
+        System.dealloc(ptr, layout);
+        LIVE_BYTES.fetch_sub(layout.size(), Ordering::Relaxed);
     }
 }
 
 fn reset_counters() {
     ALLOCATION_COUNT.store(0, Ordering::Relaxed);
     ALLOCATED_BYTES.store(0, Ordering::Relaxed);
+}
+
+fn begin_peak_measurement() -> usize {
+    let baseline = LIVE_BYTES.load(Ordering::Relaxed);
+    PEAK_BYTES.store(baseline, Ordering::Relaxed);
+    baseline
+}
+
+fn peak_delta(baseline: usize) -> usize {
+    PEAK_BYTES.load(Ordering::Relaxed).saturating_sub(baseline)
 }
 
 fn get_allocation_count() -> usize {
@@ -63,12 +92,8 @@ fn benchmark_pipeline_sizes(c: &mut Criterion) {
     let pipeline = ProtectionPipeline::new();
     let ctx = ProtectionContext::default();
 
-    // Sizes cover both typical WAF responses (256–1024 px) and CDN origin
-    // images (2K / 4K). 8K (7680×4320) is intentionally not included here:
-    // a single 32-bit RGBA frame at 8K is ~132 MB, which makes per-iteration
-    // allocation noise dominate the signal. If you need that data point, run
-    //   cargo bench --bench bench -- 'large_image_bytes' --warm-up-time 5
-    // from a workstation with >16 GB RAM.
+    // 8K (7680×4320) is excluded: a 32-bit RGBA frame is ~132 MB, so
+    // per-iteration allocation noise would dominate the signal.
     let sizes = [
         (256, "256"),
         (512, "512"),
@@ -147,10 +172,6 @@ fn benchmark_bytes_processing(c: &mut Criterion) {
     group.finish();
 }
 
-/// End-to-end bytes-in / bytes-out at CDN-image sizes (2K and 4K). This is the
-/// most production-relevant group: a WAF origin request sees bytes, not a
-/// `DynamicImage`, and PNG-in / PNG-out with stego + metadata is the
-/// "maximum legal evidence" path documented in the README.
 fn benchmark_large_image_bytes(c: &mut Criterion) {
     let ctx = ProtectionContext::default();
     let mut group = c.benchmark_group("large_image_bytes");
@@ -265,10 +286,18 @@ fn benchmark_memory_usage(c: &mut Criterion) {
         ProtectionLevel::Light,
         ProtectionLevel::Standard,
     ] {
+        reset_counters();
+        let baseline = begin_peak_measurement();
+        let _ = pipeline.process(&img_512, level, &ctx);
+        let peak = peak_delta(baseline);
+        eprintln!("{:?}: peak {} live bytes", level, peak);
+
         group.bench_function(level.as_str(), |b| {
             b.iter(|| {
+                reset_counters();
+                let baseline = begin_peak_measurement();
                 let _ = pipeline.process(black_box(&img_512), level, black_box(&ctx));
-                0
+                peak_delta(baseline)
             });
         });
     }

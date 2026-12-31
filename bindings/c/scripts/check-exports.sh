@@ -1,8 +1,6 @@
 #!/bin/sh
 # Audit dynamic `stegoeggo_*` exports of the built cdylib against the manifest.
-#
 # Usage: bindings/c/scripts/check-exports.sh [path-to-library]
-# Defaults to the local release artifact for the host platform.
 
 set -eu
 
@@ -33,14 +31,15 @@ case "$(uname -s)" in
     ;;
 esac
 
+EXPECTED="$(wc -l < "$MANIFEST" | tr -d ' ')"
 COUNT="$(wc -l < "$EXPORTS" | tr -d ' ')"
-if [ "$COUNT" != "90" ]; then
-  echo "error: $COUNT stegoeggo_* exports in $LIB, expected 90" >&2
+if [ "$COUNT" != "$EXPECTED" ]; then
+  echo "error: $COUNT stegoeggo_* exports in $LIB, expected $EXPECTED" >&2
   exit 1
 fi
 
 if cmp -s "$EXPORTS" "$MANIFEST"; then
-  echo "export audit OK: $LIB exports exactly the 90-symbol manifest"
+  echo "export audit OK: $LIB exports exactly the $EXPECTED-symbol manifest"
 else
   echo "error: exports of $LIB differ from $MANIFEST" >&2
   diff "$MANIFEST" "$EXPORTS" >&2 || true

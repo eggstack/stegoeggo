@@ -97,6 +97,32 @@ required GitHub Check passed on PR #3 at candidate SHA
 `plans/closure/maintenance-quality/006-status.md`. Excluded binding lockfiles and
 the PyO3 migration remain separately tracked by language-bindings M011.
 
+M008 is closed. It reduced inline and doc comment bloat across every source crate,
+test, example, binding, and script to a minimal non-append-only house style. The Rust
+comment corpus fell from 6,852 lines at baseline to 2,048 lines (70.11% reduction),
+the style is codified in `AGENTS.md` and `.skills/stegoeggo-conventions/SKILL.md`,
+and `scripts/check-comment-style.sh` runs as the final required `scripts/check.sh`
+step across 227 hand-written source files. Required checks, rustdoc warnings-as-errors,
+and generated-drift checks pass; see `plans/closure/maintenance-quality/008-status.md`.
+
+M009 is closed. It implemented the accepted code-quality review findings across the
+carrier, CLI, root library, bindings, scripts, and fixtures: bounded/shared CLI key and
+PEM parsing, PixelView empty-payload parity, F5 helper deduplication, typed JPEG limit
+classification, dead-code removal, CLI function splits, shared claim/manifest/timestamp
+helpers, named verification structs, PNG XMP evidence-ordering fix, Node license/field
+projection fixes, Python mode preservation/error mapping/parity additions, conformance
+wrapper and release-check hardening, and canonical examples. Optional/large cleanups
+are explicitly deferred with rationale; required checks and C/Node/Python binding
+suites pass. See `plans/closure/maintenance-quality/009-status.md`.
+
+M010 is closed. It implemented the actionable M009 deferrals: two-pass tiled LSB
+scanning with zero auxiliary peak allocation, behavioral release tests and a debug-only
+loopback updater rehearsal seam, unified namespace-aware XMP extraction, removal of
+the legacy metadata-spec bypass, remaining long-function splits, a measuring benchmark
+live/peak memory metric, and Python binding formatting. Required checks, rustdoc, and
+C/Node/Python binding suites pass; see `plans/closure/maintenance-quality/010-status.md`.
+It changes no public API or required CI.
+
 M007 is implemented and closed following source review at
 `a0c349707aacbad291e523f6b565a65b068df8e6`. It adds isolated production-feature
 behavioral evidence and CLI default/minimal coverage to existing non-blocking
@@ -134,6 +160,17 @@ M007 has no hard dependencies and is separate from M002 drift linting. Its matri
 extends existing scheduled/manual assurance only. Promotion of binding/platform
 checks into required CI remains outside this plan and requires a maintainer decision.
 
+M008 has no hard dependencies and adds the comment-style guard to the existing
+required `scripts/check.sh` path as an explicit maintainer-requested addition. It
+does not add platform or binding builds to required CI.
+
+M009 has no hard dependencies and implements the source-review corrective findings
+without changing public surfaces or required CI; its closure record lists the deferred
+optional cleanups.
+
+M010 has no hard dependencies and consumes the M009 deferrals without changing public
+surfaces or required CI.
+
 ## 7. Milestones
 
 - **M001 — Release/binding workflow consolidation and immutable action pinning.**
@@ -163,6 +200,19 @@ checks into required CI remains outside this plan and requires a maintainer deci
   default/individual production-feature tests, the async+parallel interaction, and
   CLI default/minimal tests to non-blocking assurance; document the binding/platform
   evidence boundary. No required-gate or publication changes.
+- **M008 — Code comment minimalism and house-style guard.** Class: infrastructure;
+  closed. Reduced the source comment corpus to a minimal non-append-only style, codified
+  it for future agents, and enforced it in the required check script without behavioral
+  or performance changes; see `plans/closure/maintenance-quality/008-status.md`.
+- **M009 — Code quality review corrective pass.** Class: infrastructure; closed.
+  Implemented concrete source-review findings: bounded/shared CLI key parsing, carrier
+  typing/parity/dead-code/F5 deduplication, behavior-neutral CLI readability splits, and
+  root/bindings/script corrective findings; see `plans/closure/maintenance-quality/009-status.md`.
+- **M010 — Deferred code-quality follow-through.** Class: infrastructure; closed.
+  Implemented the actionable M009 deferrals across carrier, release tests/updater,
+  XMP parsing, legacy metadata translation, long-function splits, benchmark memory
+  measurement, and Python binding formatting; see
+  `plans/closure/maintenance-quality/010-status.md`.
 
 ## 8. Cross-cutting requirements
 
@@ -189,10 +239,14 @@ for whole jobs; composite actions for repeated steps.
 ## 11. Completion definition
 
 M001 closed with equivalent matrices/smokes and immutable action references. M002 is
-optional future polish and does not gate M006. The roadmap remains active only
-for the optional M002 decision. M007 closed after its candidate-specific
-Assurance matrix passed on SHA `57c39be`; M006 remains closed after its
-candidate-specific required Check passed on SHA `7f5f6a1`.
+optional future polish and does not gate M006. M008 closed after its guard,
+comment-reduction counts (6,852 → 2,048 lines; 70.11%), required checks, rustdoc
+validation, and generated-drift evidence were recorded. M009 closed after the accepted
+review findings were implemented or deferred and required checks and binding suites
+passed. M010 closed after its deferred items, required checks, release rehearsals, and
+binding suites passed. The roadmap remains active only for optional M002. M007 closed
+after its candidate-specific Assurance matrix passed on SHA `57c39be`; M006 remains
+closed after its candidate-specific required Check passed on SHA `7f5f6a1`.
 
 ## 12. Milestone status table
 
@@ -205,3 +259,6 @@ candidate-specific required Check passed on SHA `7f5f6a1`.
 | M005 release-contract test isolation + README re-verification | closed | `plans/archive/implementation/maintenance-quality/005-release-contract-test-isolation-and-readme-reverification.md` | `plans/closure/maintenance-quality/005-status.md` | none |
 | M006 root workspace dependency security refresh | closed | `plans/archive/implementation/maintenance-quality/006-root-workspace-dependency-security-refresh.md` | `plans/closure/maintenance-quality/006-status.md` | required `.github/workflows/ci.yml` Check passed on candidate SHA `7f5f6a1`; excludes binding lockfiles (language-bindings M011) |
 | M007 configuration assurance | closed | `plans/implementation/maintenance-quality/007-configuration-assurance.md` | `plans/closure/maintenance-quality/007-status.md` | Assurance run `52260192960` passed on `57c39be`; required-gate changes remain a separate maintainer decision |
+| M008 code comment minimalism and guard | closed | `plans/implementation/maintenance-quality/008-code-comment-minimalism-and-house-style-guard.md` | `plans/closure/maintenance-quality/008-status.md` | none |
+| M009 code quality review corrective pass | closed | `plans/implementation/maintenance-quality/009-code-quality-review-corrective-pass.md` | `plans/closure/maintenance-quality/009-status.md` | none |
+| M010 deferred code-quality follow-through | closed | `plans/implementation/maintenance-quality/010-deferred-code-quality-follow-through.md` | `plans/closure/maintenance-quality/010-status.md` | none |

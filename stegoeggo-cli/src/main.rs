@@ -25,7 +25,7 @@ use request::{
 };
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use stegoeggo::{ImageOutputFormat, WarningSeverity, DEFAULT_OUTPUT_FORMAT};
 
 macro_rules! progress {
@@ -71,12 +71,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )
 }
 
-/// Options that consume a following value token.
-///
-/// The command router must skip a value-taking option's argument, otherwise the
-/// value is evaluated as a candidate command name and a later `verify` is
-/// re-parsed as a legacy `protect` input path. `every_value_taking_option_is_routable`
-/// pins this list against the clap definition so it cannot drift again.
+// Options consuming a following token must be skipped so later `verify` stays a command.
 const VALUE_OPTIONS: &[&str] = &[
     "-o",
     "--output",
@@ -117,10 +112,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--authentication",
 ];
 
-/// Command names that must dispatch to the root parser.
-///
-/// `help` is clap's generated help subcommand on `RootArgs`; without it the
-/// router falls through to the legacy parser and treats `help` as an input path.
+// Root command names, including clap's generated `help`, must not be read as input paths.
 const COMMANDS: &[&str] = &[
     "protect",
     "inspect",
@@ -295,10 +287,7 @@ fn run_protect(
         }
     }
 
-    // `--verify` is the compatibility verify-only form: it inspects the file it
-    // is given and never protects anything. Combination errors are reported
-    // here rather than deferred into an I/O failure with a misleading exit
-    // code, because the documented contract is that this path exits 0.
+    // `--verify` is verify-only; report combination errors here as config errors.
     if args.verify {
         if is_batch {
             emit_verify_config_error(args.json, "Verify mode only works with single files");
@@ -375,232 +364,438 @@ fn run_protect(
         }
     }
 
-    if args.dry_run && args.json {
-        let mut plans = Vec::new();
-        let mut strict_failed = false;
-        for input_path in &input_files {
-            let input_format = detect_input_format(input_path)?;
-            let plan = stegoeggo::resolve_request(&request, input_format)?;
-            let warnings: Vec<String> = plan.warnings().iter().map(ToString::to_string).collect();
-            strict_failed |= args.strict
-                && plan
-                    .warnings()
-                    .iter()
-                    .any(|w| w.severity_for_profile(evidence_profile) == WarningSeverity::Error);
-            plans.push(serde_json::json!({
-                "input_path": input_path.display().to_string(),
-                "effective_policy": format!("{:?}", plan.effective_policy()),
-                "effective_dmi": plan.effective_dmi().map(|v| v.as_str().to_string()),
-                "rights_metadata": plan.channels().rights_metadata,
-                "hidden_marker": format!("{:?}", plan.channels().hidden_marker),
-                "authentication": format!("{:?}", plan.channels().authentication),
-                "input_format": format!("{:?}", plan.input_format()),
-                "output_format": format!("{:?}", plan.output_format()),
-                "seed": plan.seed(), "intensity": plan.intensity(),
-                "metadata_only": plan.is_metadata_only(), "warnings": warnings
-            }));
-        }
-        output::emit_json(&serde_json::json!({"schema_version": 1,
-            "status": if strict_failed { "error" } else { "ok" },
-            "output_path": null, "warnings": [], "plans": plans}))?;
-        if strict_failed {
-            return Err(STRICT_ERROR.into());
-        }
-        return Ok(());
-    }
     if args.dry_run {
-        let mut strict_failed = false;
-        for input_path in &input_files {
-            let input_format = detect_input_format(input_path)?;
-            let plan = stegoeggo::resolve_request(&request, input_format)?;
-            if input_files.len() > 1 {
-                println!("File: {}", input_path.display());
-            }
-            println!("Resolved Protection Plan:");
-            println!("  Effective policy: {:?}", plan.effective_policy());
-            println!("  Effective DMI: {:?}", plan.effective_dmi());
-            println!(
-                "  Channels: rights_metadata={}, hidden_marker={:?}, auth={:?}",
-                plan.channels().rights_metadata,
-                plan.channels().hidden_marker,
-                plan.channels().authentication
-            );
-            println!("  Input format: {:?}", plan.input_format());
-            println!("  Output format: {:?}", plan.output_format());
-            println!("  Seed: {}", plan.seed());
-            println!("  Intensity: {}", plan.intensity());
-            println!("  Metadata-only: {}", plan.is_metadata_only());
-            if !plan.warnings().is_empty() {
-                println!("  Warnings:");
-                for w in plan.warnings() {
-                    println!("    - {}", w);
-                    if args.strict
-                        && w.severity_for_profile(evidence_profile) == WarningSeverity::Error
-                    {
-                        strict_failed = true;
-                    }
-                }
-            }
-        }
-        if strict_failed {
-            return Err(STRICT_ERROR.into());
-        }
-        return Ok(());
+        return run_dry_run(args, &request, evidence_profile, &input_files);
     }
 
     let output_format: Option<ImageOutputFormat> = args.format.as_ref().map(|f| f.clone().into());
 
     if is_batch {
-        use rayon::prelude::*;
+        run_batch(
+            args,
+            &input_files,
+            output_format,
+            &request,
+            evidence_profile,
+        )
+    } else {
+        run_single_file(
+            args,
+            &input_files[0],
+            output_format,
+            &request,
+            evidence_profile,
+        )
+    }
+}
 
-        batch_output_for_file(&args.output, &input_files)?;
+#[allow(deprecated)]
+fn run_dry_run(
+    args: &args::ProtectArgs,
+    request: &stegoeggo::ProtectionRequest,
+    evidence_profile: stegoeggo::EvidenceProfile,
+    input_files: &[PathBuf],
+) -> Result<(), Box<dyn std::error::Error>> {
+    if args.json {
+        dry_run_json(args, request, evidence_profile, input_files)
+    } else {
+        dry_run_text(args, request, evidence_profile, input_files)
+    }
+}
 
-        let mut seen: HashMap<PathBuf, usize> = HashMap::new();
-        let batch_inputs: Vec<(PathBuf, PathBuf)> = input_files
-            .iter()
-            .map(|input_path| {
-                let detected = read_magic_prefix(input_path)
-                    .ok()
-                    .and_then(|prefix| ImageOutputFormat::from_magic_bytes(&prefix))
-                    .unwrap_or(DEFAULT_OUTPUT_FORMAT);
-                let out_path = compute_output_path(
-                    input_path,
-                    &args.output,
-                    output_format.unwrap_or(detected),
-                    &mut seen,
-                );
-                (input_path.clone(), out_path)
-            })
-            .collect();
-        let outputs: Vec<PathBuf> = batch_inputs
-            .iter()
-            .map(|(_, output)| output.clone())
-            .collect();
-        check_batch_paths(&input_files, &outputs)?;
+#[allow(deprecated)]
+fn dry_run_json(
+    args: &args::ProtectArgs,
+    request: &stegoeggo::ProtectionRequest,
+    evidence_profile: stegoeggo::EvidenceProfile,
+    input_files: &[PathBuf],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut plans = Vec::new();
+    let mut strict_failed = false;
+    for input_path in input_files {
+        let input_format = detect_input_format(input_path)?;
+        let plan = stegoeggo::resolve_request(request, input_format)?;
+        let warnings: Vec<String> = plan.warnings().iter().map(ToString::to_string).collect();
+        strict_failed |= args.strict
+            && plan
+                .warnings()
+                .iter()
+                .any(|w| w.severity_for_profile(evidence_profile) == WarningSeverity::Error);
+        plans.push(serde_json::json!({
+            "input_path": input_path.display().to_string(),
+            "effective_policy": format!("{:?}", plan.effective_policy()),
+            "effective_dmi": plan.effective_dmi().map(|v| v.as_str().to_string()),
+            "rights_metadata": plan.channels().rights_metadata,
+            "hidden_marker": format!("{:?}", plan.channels().hidden_marker),
+            "authentication": format!("{:?}", plan.channels().authentication),
+            "input_format": format!("{:?}", plan.input_format()),
+            "output_format": format!("{:?}", plan.output_format()),
+            "seed": plan.seed(), "intensity": plan.intensity(),
+            "metadata_only": plan.is_metadata_only(), "warnings": warnings
+        }));
+    }
+    output::emit_json(&serde_json::json!({"schema_version": 1,
+        "status": if strict_failed { "error" } else { "ok" },
+        "output_path": null, "warnings": [], "plans": plans}))?;
+    if strict_failed {
+        return Err(STRICT_ERROR.into());
+    }
+    Ok(())
+}
 
-        let process = |(input_path, override_output): &(PathBuf, PathBuf)| {
-            let limits = request.resource_limits().cloned().unwrap_or_default();
-            let input_bytes = bounded_read::read_image(input_path, &limits)
-                .map_err(|e| (input_path.clone(), e.to_string()))?;
-            process_single_file_with_bytes(
+#[allow(deprecated)]
+fn dry_run_text(
+    args: &args::ProtectArgs,
+    request: &stegoeggo::ProtectionRequest,
+    evidence_profile: stegoeggo::EvidenceProfile,
+    input_files: &[PathBuf],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut strict_failed = false;
+    for input_path in input_files {
+        let input_format = detect_input_format(input_path)?;
+        let plan = stegoeggo::resolve_request(request, input_format)?;
+        if input_files.len() > 1 {
+            println!("File: {}", input_path.display());
+        }
+        println!("Resolved Protection Plan:");
+        println!("  Effective policy: {:?}", plan.effective_policy());
+        println!("  Effective DMI: {:?}", plan.effective_dmi());
+        println!(
+            "  Channels: rights_metadata={}, hidden_marker={:?}, auth={:?}",
+            plan.channels().rights_metadata,
+            plan.channels().hidden_marker,
+            plan.channels().authentication
+        );
+        println!("  Input format: {:?}", plan.input_format());
+        println!("  Output format: {:?}", plan.output_format());
+        println!("  Seed: {}", plan.seed());
+        println!("  Intensity: {}", plan.intensity());
+        println!("  Metadata-only: {}", plan.is_metadata_only());
+        if !plan.warnings().is_empty() {
+            println!("  Warnings:");
+            for w in plan.warnings() {
+                println!("    - {}", w);
+                if args.strict && w.severity_for_profile(evidence_profile) == WarningSeverity::Error
+                {
+                    strict_failed = true;
+                }
+            }
+        }
+    }
+    if strict_failed {
+        return Err(STRICT_ERROR.into());
+    }
+    Ok(())
+}
+
+type BatchFileResult =
+    Result<(PathBuf, PathBuf, Vec<stegoeggo::ProtectionWarning>), (PathBuf, String)>;
+
+fn resolve_batch_inputs(
+    args: &args::ProtectArgs,
+    input_files: &[PathBuf],
+    output_format: Option<ImageOutputFormat>,
+) -> Result<Vec<(PathBuf, PathBuf)>, Box<dyn std::error::Error>> {
+    batch_output_for_file(&args.output, input_files)?;
+
+    let mut seen: HashMap<PathBuf, usize> = HashMap::new();
+    let batch_inputs: Vec<(PathBuf, PathBuf)> = input_files
+        .iter()
+        .map(|input_path| {
+            let detected = read_magic_prefix(input_path)
+                .ok()
+                .and_then(|prefix| ImageOutputFormat::from_magic_bytes(&prefix))
+                .unwrap_or(DEFAULT_OUTPUT_FORMAT);
+            let out_path = compute_output_path(
                 input_path,
-                &input_bytes,
                 &args.output,
-                output_format,
-                &request,
-                args.verbose,
-                Some(override_output.clone()),
-            )
-            .map(|(output, warnings)| (input_path.clone(), output, warnings))
-            .map_err(|e| (input_path.clone(), e.to_string()))
-        };
-        #[allow(clippy::type_complexity)]
-        let results: Vec<
-            Result<(PathBuf, PathBuf, Vec<stegoeggo::ProtectionWarning>), (PathBuf, String)>,
-        > = if args.jobs > 1 {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(args.jobs)
-                .build()
-                .map_err(|e| format!("cannot build a {}-thread worker pool: {e}", args.jobs))?;
-            pool.install(|| {
-                batch_inputs
-                    .par_iter()
-                    .with_max_len(1)
-                    .map(process)
-                    .collect()
-            })
-        } else {
-            batch_inputs.iter().map(process).collect()
-        };
-
-        let mut success_count = 0;
-        let mut failed_files: Vec<PathBuf> = Vec::new();
-        let mut has_errors = false;
-        let mut json_files: Vec<JsonBatchFile> = Vec::with_capacity(results.len());
-
-        for result in results {
-            match result {
-                Ok((input_path, output_path, warnings)) => {
-                    success_count += 1;
-                    display_warnings(&warnings, evidence_profile, args.verbose);
-                    if args.strict
-                        && warnings.iter().any(|w| {
-                            w.severity_for_profile(evidence_profile) == WarningSeverity::Error
-                        })
-                    {
-                        has_errors = true;
-                    }
-                    if args.json {
-                        json_files.push(JsonBatchFile {
-                            input_path: input_path.display().to_string(),
-                            status: "ok".to_string(),
-                            output_path: Some(output_path.display().to_string()),
-                            error: None,
-                            warnings: warnings.iter().map(|w| w.to_string()).collect(),
-                        });
-                    } else if args.verbose {
-                        println!("  {} -> {}", input_path.display(), output_path.display());
-                    } else {
-                        println!("{}", output_path.display());
-                    }
-                }
-                Err((path, msg)) => {
-                    failed_files.push(path.clone());
-                    if args.json {
-                        json_files.push(JsonBatchFile {
-                            input_path: path.display().to_string(),
-                            status: "error".to_string(),
-                            output_path: None,
-                            error: Some(msg.clone()),
-                            warnings: Vec::new(),
-                        });
-                    }
-                    eprintln!("Error: {}", msg);
-                }
-            }
-        }
-
-        if args.json {
-            let json_output = JsonOutput {
-                schema_version: 1,
-                status: if failed_files.is_empty() && !has_errors {
-                    "ok".to_string()
-                } else {
-                    "error".to_string()
-                },
-                output_path: None,
-                warnings: Vec::new(),
-                report: None,
-                files: Some(json_files),
-            };
-            output::emit_json(&json_output)?;
-        }
-
-        if args.verbose || !failed_files.is_empty() {
-            let summary = format!(
-                "\nCompleted: {} succeeded, {} failed",
-                success_count,
-                failed_files.len()
+                output_format.unwrap_or(detected),
+                &mut seen,
             );
-            if args.json {
-                eprintln!("{}", summary);
-            } else {
-                println!("{}", summary);
+            (input_path.clone(), out_path)
+        })
+        .collect();
+    let outputs: Vec<PathBuf> = batch_inputs
+        .iter()
+        .map(|(_, output)| output.clone())
+        .collect();
+    check_batch_paths(input_files, &outputs)?;
+    Ok(batch_inputs)
+}
+
+fn process_batch_inputs(
+    args: &args::ProtectArgs,
+    request: &stegoeggo::ProtectionRequest,
+    output_format: Option<ImageOutputFormat>,
+    batch_inputs: &[(PathBuf, PathBuf)],
+) -> Result<Vec<BatchFileResult>, Box<dyn std::error::Error>> {
+    let process = |(input_path, override_output): &(PathBuf, PathBuf)| {
+        let limits = request.resource_limits().cloned().unwrap_or_default();
+        let input_bytes = bounded_read::read_image(input_path, &limits)
+            .map_err(|e| (input_path.clone(), e.to_string()))?;
+        process_single_file_with_bytes(
+            input_path,
+            &input_bytes,
+            &args.output,
+            output_format,
+            request,
+            args.verbose,
+            Some(override_output.clone()),
+        )
+        .map(|(output, warnings)| (input_path.clone(), output, warnings))
+        .map_err(|e| (input_path.clone(), e.to_string()))
+    };
+    if args.jobs > 1 {
+        use rayon::prelude::*;
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(args.jobs)
+            .build()
+            .map_err(|e| format!("cannot build a {}-thread worker pool: {e}", args.jobs))?;
+        Ok(pool.install(|| {
+            batch_inputs
+                .par_iter()
+                .with_max_len(1)
+                .map(process)
+                .collect()
+        }))
+    } else {
+        Ok(batch_inputs.iter().map(process).collect())
+    }
+}
+
+#[allow(deprecated)]
+fn finalize_batch_results(
+    args: &args::ProtectArgs,
+    results: Vec<BatchFileResult>,
+    evidence_profile: stegoeggo::EvidenceProfile,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut success_count = 0;
+    let mut failed_files: Vec<PathBuf> = Vec::new();
+    let mut has_errors = false;
+    let mut json_files: Vec<JsonBatchFile> = Vec::with_capacity(results.len());
+
+    for result in results {
+        match result {
+            Ok((input_path, output_path, warnings)) => {
+                success_count += 1;
+                display_warnings(&warnings, evidence_profile, args.verbose);
+                if args.strict
+                    && warnings
+                        .iter()
+                        .any(|w| w.severity_for_profile(evidence_profile) == WarningSeverity::Error)
+                {
+                    has_errors = true;
+                }
+                if args.json {
+                    json_files.push(JsonBatchFile {
+                        input_path: input_path.display().to_string(),
+                        status: "ok".to_string(),
+                        output_path: Some(output_path.display().to_string()),
+                        error: None,
+                        warnings: warnings.iter().map(|w| w.to_string()).collect(),
+                    });
+                } else if args.verbose {
+                    println!("  {} -> {}", input_path.display(), output_path.display());
+                } else {
+                    println!("{}", output_path.display());
+                }
+            }
+            Err((path, msg)) => {
+                failed_files.push(path.clone());
+                if args.json {
+                    json_files.push(JsonBatchFile {
+                        input_path: path.display().to_string(),
+                        status: "error".to_string(),
+                        output_path: None,
+                        error: Some(msg.clone()),
+                        warnings: Vec::new(),
+                    });
+                }
+                eprintln!("Error: {}", msg);
             }
         }
-
-        if !failed_files.is_empty() {
-            return Err(format!("{} file(s) failed processing", failed_files.len()).into());
-        }
-
-        if args.strict && has_errors {
-            return Err(STRICT_ERROR.into());
-        }
-
-        return Ok(());
     }
 
-    let input_path = &input_files[0];
+    if args.json {
+        let json_output = JsonOutput {
+            schema_version: 1,
+            status: if failed_files.is_empty() && !has_errors {
+                "ok".to_string()
+            } else {
+                "error".to_string()
+            },
+            output_path: None,
+            warnings: Vec::new(),
+            report: None,
+            files: Some(json_files),
+        };
+        output::emit_json(&json_output)?;
+    }
+
+    if args.verbose || !failed_files.is_empty() {
+        let summary = format!(
+            "\nCompleted: {} succeeded, {} failed",
+            success_count,
+            failed_files.len()
+        );
+        if args.json {
+            eprintln!("{}", summary);
+        } else {
+            println!("{}", summary);
+        }
+    }
+
+    if !failed_files.is_empty() {
+        return Err(format!("{} file(s) failed processing", failed_files.len()).into());
+    }
+
+    if args.strict && has_errors {
+        return Err(STRICT_ERROR.into());
+    }
+
+    Ok(())
+}
+
+#[allow(deprecated)]
+fn run_batch(
+    args: &args::ProtectArgs,
+    input_files: &[PathBuf],
+    output_format: Option<ImageOutputFormat>,
+    request: &stegoeggo::ProtectionRequest,
+    evidence_profile: stegoeggo::EvidenceProfile,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let batch_inputs = resolve_batch_inputs(args, input_files, output_format)?;
+    let results = process_batch_inputs(args, request, output_format, &batch_inputs)?;
+    finalize_batch_results(args, results, evidence_profile)
+}
+
+fn resolve_single_output_path(
+    input_path: &Path,
+    output: &Option<PathBuf>,
+    format: ImageOutputFormat,
+) -> std::io::Result<PathBuf> {
+    let stem = input_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output");
+    let ext = format.extension();
+    if let Some(ref dir) = output {
+        if output_looks_like_file(dir) {
+            if let Some(parent) = dir.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            Ok(dir.clone())
+        } else {
+            fs::create_dir_all(dir)?;
+            Ok(dir.join(format!("{}_protected.{}", stem, ext)))
+        }
+    } else {
+        Ok(PathBuf::from(format!("{}_protected.{}", stem, ext)))
+    }
+}
+
+fn write_single_output(
+    input_path: &Path,
+    output_path: &Path,
+    output_bytes: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(parent) = output_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    check_input_output_disjoint(input_path, output_path)?;
+    write_atomic(output_path, output_bytes)?;
+    Ok(())
+}
+
+#[allow(deprecated)]
+fn emit_single_json_result(
+    args: &args::ProtectArgs,
+    output_path: &Path,
+    report: &stegoeggo::ExecutionReport,
+    evidence_profile: stegoeggo::EvidenceProfile,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let strict_failed = args.strict
+        && report
+            .warnings()
+            .iter()
+            .any(|w| w.severity_for_profile(evidence_profile) == WarningSeverity::Error);
+
+    let json_output = JsonOutput {
+        schema_version: 1,
+        status: if strict_failed { "error" } else { "ok" }.to_string(),
+        output_path: Some(output_path.display().to_string()),
+        warnings: report.warnings().iter().map(|w| w.to_string()).collect(),
+        report: Some(JsonExecutionReport {
+            effective_policy: format!("{:?}", report.effective_policy()),
+            effective_dmi: report.effective_dmi().map(|d| format!("{:?}", d)),
+            metadata_injected: report.metadata_injected(),
+            stego_attempted: report.stego_attempted(),
+            stego_succeeded: report.stego_succeeded(),
+            format_transcoded: report.format_transcoded(),
+            embed_summary: report.embed_summary().map(|s| JsonEmbedOutcomeSummary {
+                status: format!("{}", s.status),
+                embedding_path: embed_path_label(s.path).to_string(),
+                payload_bytes: s.payload_bytes,
+                required_capacity: s.required_capacity,
+                available_capacity: s.available_capacity,
+            }),
+            resource_usage: report.resource_usage().map(|u| JsonResourceUsage {
+                input_bytes: u.input_bytes,
+                png_chunks_scanned: u.png_chunks_scanned,
+                jpeg_segments_scanned: u.jpeg_segments_scanned,
+                webp_riff_chunks_scanned: u.webp_riff_chunks_scanned,
+                xmp_bytes_parsed: u.xmp_bytes_parsed,
+                metadata_fields_extracted: u.metadata_fields_extracted,
+                metadata_bytes_copied: u.metadata_bytes_copied,
+                tile_origins_checked: u.tile_origins_checked,
+                verification_seeds_tried: u.verification_seeds_tried,
+                peak_allocations_bytes: u.peak_allocations_bytes,
+            }),
+        }),
+        files: None,
+    };
+    output::emit_json(&json_output)?;
+
+    if strict_failed {
+        return Err(STRICT_ERROR.into());
+    }
+    Ok(())
+}
+
+#[allow(deprecated)]
+fn emit_single_text_result(
+    args: &args::ProtectArgs,
+    output_path: &Path,
+    warnings: &[stegoeggo::ProtectionWarning],
+    evidence_profile: stegoeggo::EvidenceProfile,
+) -> Result<(), Box<dyn std::error::Error>> {
+    display_warnings(warnings, evidence_profile, args.verbose);
+
+    if args.verbose {
+        println!("Output: {:?}", output_path);
+        println!("Done!");
+    } else {
+        println!("{}", output_path.display());
+    }
+
+    if args.strict
+        && warnings
+            .iter()
+            .any(|w| w.severity_for_profile(evidence_profile) == WarningSeverity::Error)
+    {
+        return Err(STRICT_ERROR.into());
+    }
+    Ok(())
+}
+
+#[allow(deprecated)]
+fn run_single_file(
+    args: &args::ProtectArgs,
+    input_path: &Path,
+    output_format: Option<ImageOutputFormat>,
+    request: &stegoeggo::ProtectionRequest,
+    evidence_profile: stegoeggo::EvidenceProfile,
+) -> Result<(), Box<dyn std::error::Error>> {
     let input_bytes = bounded_read::read_image(
         input_path,
         request
@@ -621,117 +816,28 @@ fn run_protect(
         }
     }
 
-    let output_path = if let Some(ref dir) = args.output {
-        if output_looks_like_file(dir) {
-            if let Some(parent) = dir.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            dir.clone()
-        } else {
-            fs::create_dir_all(dir)?;
-            let stem = input_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("output");
-            let ext = output_format.unwrap_or(detected_format).extension();
-            dir.join(format!("{}_protected.{}", stem, ext))
-        }
-    } else {
-        let stem = input_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("output");
-        let ext = output_format.unwrap_or(detected_format).extension();
-        PathBuf::from(format!("{}_protected.{}", stem, ext))
-    };
+    let output_path = resolve_single_output_path(
+        input_path,
+        &args.output,
+        output_format.unwrap_or(detected_format),
+    )?;
 
     if args.json {
         let (output_bytes, report) =
-            stegoeggo::process_request_bytes_with_report(&input_bytes, &request)?;
-        if let Some(parent) = output_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        check_input_output_disjoint(input_path, &output_path)?;
-        write_atomic(&output_path, &output_bytes)?;
-
-        let strict_failed = args.strict
-            && report
-                .warnings()
-                .iter()
-                .any(|w| w.severity_for_profile(evidence_profile) == WarningSeverity::Error);
-
-        let json_output = JsonOutput {
-            schema_version: 1,
-            status: if strict_failed { "error" } else { "ok" }.to_string(),
-            output_path: Some(output_path.display().to_string()),
-            warnings: report.warnings().iter().map(|w| w.to_string()).collect(),
-            report: Some(JsonExecutionReport {
-                effective_policy: format!("{:?}", report.effective_policy()),
-                effective_dmi: report.effective_dmi().map(|d| format!("{:?}", d)),
-                metadata_injected: report.metadata_injected(),
-                stego_attempted: report.stego_attempted(),
-                stego_succeeded: report.stego_succeeded(),
-                format_transcoded: report.format_transcoded(),
-                embed_summary: report.embed_summary().map(|s| JsonEmbedOutcomeSummary {
-                    status: format!("{}", s.status),
-                    embedding_path: embed_path_label(s.path).to_string(),
-                    payload_bytes: s.payload_bytes,
-                    required_capacity: s.required_capacity,
-                    available_capacity: s.available_capacity,
-                }),
-                resource_usage: report.resource_usage().map(|u| JsonResourceUsage {
-                    input_bytes: u.input_bytes,
-                    png_chunks_scanned: u.png_chunks_scanned,
-                    jpeg_segments_scanned: u.jpeg_segments_scanned,
-                    webp_riff_chunks_scanned: u.webp_riff_chunks_scanned,
-                    xmp_bytes_parsed: u.xmp_bytes_parsed,
-                    metadata_fields_extracted: u.metadata_fields_extracted,
-                    metadata_bytes_copied: u.metadata_bytes_copied,
-                    tile_origins_checked: u.tile_origins_checked,
-                    verification_seeds_tried: u.verification_seeds_tried,
-                    peak_allocations_bytes: u.peak_allocations_bytes,
-                }),
-            }),
-            files: None,
-        };
-        output::emit_json(&json_output)?;
-
-        if strict_failed {
-            return Err(STRICT_ERROR.into());
-        }
+            stegoeggo::process_request_bytes_with_report(&input_bytes, request)?;
+        write_single_output(input_path, &output_path, &output_bytes)?;
+        emit_single_json_result(args, &output_path, &report, evidence_profile)?;
     } else {
         let (output_bytes, warnings) =
-            stegoeggo::process_request_bytes_with_warnings(&input_bytes, &request)?;
-        if let Some(parent) = output_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        check_input_output_disjoint(input_path, &output_path)?;
-        write_atomic(&output_path, &output_bytes)?;
-
-        display_warnings(&warnings, evidence_profile, args.verbose);
-
-        if args.verbose {
-            println!("Output: {:?}", output_path);
-            println!("Done!");
-        } else {
-            println!("{}", output_path.display());
-        }
-
-        if args.strict
-            && warnings
-                .iter()
-                .any(|w| w.severity_for_profile(evidence_profile) == WarningSeverity::Error)
-        {
-            return Err(STRICT_ERROR.into());
-        }
+            stegoeggo::process_request_bytes_with_warnings(&input_bytes, request)?;
+        write_single_output(input_path, &output_path, &output_bytes)?;
+        emit_single_text_result(args, &output_path, &warnings, evidence_profile)?;
     }
 
     Ok(())
 }
 
-/// Classify an input file from its magic prefix alone.
-///
-/// `--dry-run` only needs the format, so it must not buffer the whole image.
+// `--dry-run` only needs the format, so avoid buffering the whole image.
 fn detect_input_format(
     input_path: &std::path::Path,
 ) -> Result<ImageOutputFormat, stegoeggo::Error> {
@@ -739,8 +845,7 @@ fn detect_input_format(
     Ok(ImageOutputFormat::from_magic_bytes(&prefix).unwrap_or(DEFAULT_OUTPUT_FORMAT))
 }
 
-/// Report a `--verify` combination rejection as a config error (exit 2)
-/// instead of letting it surface later as an I/O failure with exit 1.
+// Report `--verify` combination rejections as config errors (exit 2), not I/O failures.
 fn emit_verify_config_error(json: bool, message: &str) -> ! {
     if json {
         let _ = output::emit_json(&serde_json::json!({
@@ -764,9 +869,6 @@ mod tests {
             .collect()
     }
 
-    /// Every value-taking non-positional option must be listed, otherwise the
-    /// router reads its value as a candidate command name and re-parses a later
-    /// `verify` as a legacy `protect` input path.
     #[test]
     fn every_value_taking_option_is_routable() {
         for arg in Args::command().get_arguments() {
@@ -825,7 +927,6 @@ mod tests {
         }
     }
 
-    /// A positional token that is not a command name stays on the legacy path.
     #[test]
     fn router_ignores_non_command_positionals() {
         assert!(!uses_command_parser(&argv(&["plain.png"])));

@@ -5,10 +5,7 @@ use sha2::Sha256;
 
 const MAX_JPEG_DIMENSION: u32 = u16::MAX as u32;
 
-/// Compute a SHA-256 hash of an image's raw RGBA pixel data.
-///
-/// Returns the hex-encoded hash string. Used for cache key generation
-/// in precomputed variant lookup.
+/// Compute a SHA-256 hex hash of an image's raw RGBA pixel data.
 pub fn compute_image_hash(img: &DynamicImage) -> String {
     let mut hasher = Sha256::new();
     if let Some(rgba) = img.as_rgba8() {
@@ -23,8 +20,6 @@ pub fn compute_image_hash(img: &DynamicImage) -> String {
 }
 
 /// Detect the image format from magic bytes.
-///
-/// Returns the `image::ImageFormat` if recognized (PNG, JPEG, or WebP), or `None`.
 pub fn detect_image_format(bytes: &[u8]) -> Option<ImageFormat> {
     use crate::types::ImageOutputFormat;
     ImageOutputFormat::from_magic_bytes(bytes).map(|fmt| match fmt {
@@ -35,15 +30,11 @@ pub fn detect_image_format(bytes: &[u8]) -> Option<ImageFormat> {
 }
 
 /// Encode an image to bytes in the given format with default quality (90).
-///
-/// For JPEG, uses [`jpeg_encoder`](jpeg_encoder) at quality 90.
-/// For PNG and WebP, uses lossless encoding.
 pub fn encode_image(img: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>> {
     encode_image_with_quality(img, format, 90)
 }
 
-/// Core encoding function — encodes an image in the given format with quality setting.
-/// Quality only affects JPEG; PNG and WebP ignore it.
+/// Encode an image in the given format with the given quality (JPEG only).
 pub fn encode_image_with_quality(
     img: &DynamicImage,
     format: ImageFormat,
@@ -135,9 +126,6 @@ fn encode_jpeg(img: &DynamicImage, quality: u8, is_progressive: bool) -> Result<
 }
 
 /// Encode an image with format selection, progressive JPEG support, and quality control.
-///
-/// When `format` is `None`, defaults to [`DEFAULT_OUTPUT_FORMAT`](crate::types::DEFAULT_OUTPUT_FORMAT).
-/// Progressive and quality options only affect JPEG output.
 pub fn encode_image_with_options(
     img: &DynamicImage,
     format: Option<crate::types::ImageOutputFormat>,
@@ -154,8 +142,6 @@ pub fn encode_image_with_options(
 }
 
 /// Load a `DynamicImage` from raw bytes.
-///
-/// Delegates to `image::load_from_memory` with automatic format detection.
 pub fn load_image_from_bytes(bytes: &[u8]) -> Result<DynamicImage> {
     #[cfg(test)]
     LOAD_IMAGE_DECODE_COUNT.with(|count| count.set(count.get() + 1));

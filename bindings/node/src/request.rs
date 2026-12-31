@@ -10,11 +10,6 @@ use napi_derive::napi;
 use stegoeggo::{ProtectionChannels, ProtectionRequest as RustRequest};
 
 /// The canonical protection request.
-///
-/// Every protection operation delegates to `ProtectionRequest` and the
-/// canonical `process_request_bytes*` byte API. Deprecated `ProtectionLevel`,
-/// `ProtectionContext`, and `EvidenceProfile` adapters are intentionally not
-/// projected here.
 #[derive(Clone, Debug)]
 #[napi]
 pub struct ProtectionRequest {
@@ -51,11 +46,7 @@ impl ProtectionRequest {
         }
     }
 
-    /// Sets the steganographic seed as a full-width `bigint`.
-    ///
-    /// `0` is a valid seed. Values above `Number.MAX_SAFE_INTEGER` are
-    /// preserved exactly because the value never passes through a JavaScript
-    /// `number`.
+    /// Sets the steganographic seed as a full-width `bigint` (`0` is valid).
     #[napi]
     pub fn with_seed(&self, seed: BigInt) -> Result<Self> {
         Ok(Self {
@@ -151,10 +142,7 @@ impl ProtectionRequest {
         })
     }
 
-    /// Sets the deterministic notice-applied-at timestamp override.
-    ///
-    /// Without an override the canonical resolver uses wall-clock time, so two
-    /// invocations of the same request are not byte-identical.
+    /// Sets the deterministic timestamp override; otherwise wall-clock time is used.
     #[must_use]
     #[napi]
     pub fn with_timestamp_override(&self, timestamp: String) -> Self {
@@ -172,8 +160,7 @@ impl ProtectionRequest {
         }
     }
 
-    /// Sets the HMAC/MAC key. The bytes are never echoed back into reports,
-    /// errors, or generated declarations.
+    /// Sets the HMAC/MAC key; key bytes are never echoed into reports or errors.
     #[must_use]
     #[napi]
     pub fn with_mac_key(&self, key: &[u8]) -> Self {
@@ -262,8 +249,6 @@ impl ProtectionRequest {
     }
 }
 
-/// Rebuilds a canonical request with a different channel configuration while
-/// preserving every other canonical field.
 fn with_channels(request: &RustRequest, channels: ProtectionChannels) -> RustRequest {
     let mut next = RustRequest::new(request.notice().clone(), request.policy(), channels)
         .with_processing(request.processing().clone())

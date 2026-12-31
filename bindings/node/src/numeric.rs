@@ -23,8 +23,7 @@ fn check_count(field: &str, value: f64) -> Result<()> {
     Ok(())
 }
 
-/// Narrows a JavaScript `number` to `u32`, rejecting NaN, infinity, fractions,
-/// negatives, and values above `Number.MAX_SAFE_INTEGER` first.
+/// Narrows a JavaScript `number` to `u32`, rejecting non-integers and out-of-range values.
 pub fn to_u32(field: &str, value: f64) -> Result<u32> {
     check_count(field, value)?;
     if value > f64::from(u32::MAX) {
@@ -34,8 +33,7 @@ pub fn to_u32(field: &str, value: f64) -> Result<u32> {
     Ok(value as u32)
 }
 
-/// Narrows a JavaScript `number` to `u8`, rejecting NaN, infinity, fractions,
-/// negatives, and out-of-range values first.
+/// Narrows a JavaScript `number` to `u8`, rejecting non-integers and out-of-range values.
 pub fn to_u8(field: &str, value: f64) -> Result<u8> {
     check_count(field, value)?;
     if value > f64::from(u8::MAX) {
@@ -45,8 +43,7 @@ pub fn to_u8(field: &str, value: f64) -> Result<u8> {
     Ok(value as u8)
 }
 
-/// Narrows a JavaScript `number` to `usize`, rejecting NaN, infinity,
-/// fractions, negatives, and values above `Number.MAX_SAFE_INTEGER` first.
+/// Narrows a JavaScript `number` to `usize`, rejecting non-integers and out-of-range values.
 pub fn to_usize(field: &str, value: f64) -> Result<usize> {
     check_count(field, value)?;
     if value > usize::MAX as f64 {
@@ -68,8 +65,7 @@ pub fn to_unit_f32(field: &str, value: f64) -> Result<f32> {
     Ok(value as f32)
 }
 
-/// Extracts a full-width `u64` from a JavaScript `bigint` without ever routing
-/// the value through a JavaScript `number`.
+/// Extracts a full-width `u64` from a JavaScript `bigint` without width loss.
 pub fn to_u64(field: &str, value: &BigInt) -> Result<u64> {
     let (sign_bit, magnitude, lossless) = value.get_u64();
     if sign_bit || !lossless {
